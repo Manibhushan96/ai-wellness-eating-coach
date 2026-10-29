@@ -65,6 +65,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var sessionStart = 0L
     private val sessionLog = mutableListOf<String>()
     private var selectedFoodUri: Uri? = null
+    private var previousMouthY: Float? = null
+    private var previousEyesClosed = false
+    private var blinkCount = 0
+    private var lastMetricLog = 0L
+    private var lastMouthMovementAt = 0L
     private fun ui() { showHome() }
     private fun page(title: String, subtitle: String = ""): LinearLayout {
         val root = LinearLayout(this).apply { orientation=1; setPadding(18,18,18,24); setBackgroundColor(0xFF10251B.toInt()) }
@@ -94,7 +99,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("HOME") { showHome() }); display(r)
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
     }
-    private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. Detection is limited to face/eye status; eating actions are not automatically classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
+    private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); blinkCount=0; previousEyesClosed=false; previousMouthY=null; lastMetricLog=0L; lastMouthMovementAt=0L; sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. On-device signals are estimates only; eating/drinking/chewing are not classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
     private fun finishSession() {
         sessionActive=false; val end=System.currentTimeMillis(); val seconds=((end-sessionStart)/1000).coerceAtLeast(0)
         val report="Eating session — "+SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date(sessionStart))+"\nStarted: "+SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date(sessionStart))+"\nEnded: "+timeStamp()+"\nDuration: "+(seconds/60)+" min "+(seconds%60)+" sec\n\n"+sessionLog.joinToString("\n")+"\n\nLimitations: no validated eating-action or mistake detection was performed."
@@ -103,6 +108,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showFood() {
         val r=page("Food photo & nutrition","Image estimates are approximate and may require a paid API.")
         meal=field("Optional food, drink, portion or ingredients",true); r.addView(meal)
+        response=txt("Choose or capture a food photo, then tap analyze."); r.addView(response)
         r.addView(btn("TAKE FOOD PHOTO") { openFoodCamera() }); r.addView(btn("CHOOSE IMAGE FILE") { foodPicker.launch(arrayOf("image/*")) })
         r.addView(btn("ANALYZE SELECTED FOOD PHOTO") { val u=selectedFoodUri; if(u==null) toast("Take or select a photo first") else analyzeFoodPhoto(u) })
         r.addView(btn("HOME") { showHome() }); display(r)
@@ -369,10 +375,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
     private fun observe(faces:List<Face>) {
         val f=faces.maxByOrNull { it.boundingBox.width()*it.boundingBox.height() }
-        if(f==null) { status.text="No face detected. Camera is optional."; return }
-        val l=f.leftEyeOpenProbability; val r=f.rightEyeOpenProbability
-        status.text="Face detected • eye-open estimates ${l?.let { (it*100).toInt() } ?: "—"}% / ${r?.let { (it*100).toInt() } ?: "—"}%. This cannot infer eating or emotion."
-        if(voice && System.currentTimeMillis()-lastSpeech>90000L) { lastSpeech=System.currentTimeMillis(); speak("Take a gentle pause and check in with what your body needs.") }
+        if(f==null) {
+            status.text="No face detected. Adjust camera position and lighting."
+            previousMouthY=null
+            previousEyesClosed=false
+            return
+        }
+        val now=System.currentTimeMillis()
+        val left=f.leftEyeOpenProbability
+        val right=f.rightEyeOpenProbability
+        val eyeText="${left?.let { (it*100).toInt() } ?: "—"}% / ${right?.let { (it*100).toInt() } ?: "—"}%"
+        val closed=(left!=null && right!=null && left<0.25f && right<0.25f)
+        if(previousEyesClosed && !closed) blinkCount++
+        previousEyesClosed=closed
+        val smile=f.smilingProbability
+        val smileText=smile?.let { if(it>=0.70f) "higher smile signal" else if(it>=0.35f) "some smile signal" else "low smile signal" } ?: "smile estimate unavailable"
+        val yaw=f.headEulerAngleY.toInt()
+        val roll=f.headEulerAngleZ.toInt()
+        var mouthText="mouth movement unavailable"
+        val landmark=f.getLandmark(FaceLandmark.MOUTH_BOTTOM)
+        if(landmark!=null) {
+            val normalizedY=(landmark.position.y-f.boundingBox.top).toFloat()/f.boundingBox.height().coerceAtLeast(1)
+            val previous=previousMouthY
+            if(previous!=null && kotlin.math.abs(normalizedY-previous)>0.012f) lastMouthMovementAt=now
+            previousMouthY=normalizedY
+            mouthText=if(now-lastMouthMovementAt<1500L) "mouth-area movement signal" else "no clear mouth-area movement signal"
+        } else previousMouthY=null
+        status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nExpression: $smileText (not a mood reading)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth: $mouthText (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
+        if(sessionActive && now-lastMetricLog>15000L) {
+            lastMetricLog=now
+            val event="$timeStamp() — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
+            sessionLog.add(event)
+        }
+        if(voice && now-lastSpeech>90000L) { lastSpeech=now; speak("Take a gentle pause and check in with what your body needs.") }
     }
     private fun speak(s:String) { if(ttsReady && voice && s.isNotBlank()) tts.speak(s.take(1000),TextToSpeech.QUEUE_FLUSH,null,"coach") }
     override fun onInit(s:Int) { ttsReady=s==TextToSpeech.SUCCESS; if(ttsReady) tts.language=Locale.getDefault() }
