@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         meal=field("Describe your meal, drink, pace or question",true); r.addView(meal)
         response=txt("Your response will appear here.",15f); r.addView(response)
         r.addView(btn("ASK COACH (ONLINE WITH OFFLINE FALLBACK)") { askAI() })
-        r.addView(btn("OFFLINE AGENT ONLY — NO API / NO INTERNET") { val note=meal.text.toString().trim(); response.text=offlineCoach(note); if(voice) speak(response.text) })
+        r.addView(btn("OFFLINE AGENT ONLY — NO API / NO INTERNET") { val note=meal.text.toString().trim(); response.text=offlineCoach(note); if(voice) speak(response.text.toString()) })
         r.addView(btn("HOME") { showHome() })
         display(r)
     }
