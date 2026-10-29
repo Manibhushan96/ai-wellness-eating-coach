@@ -79,7 +79,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun showHome() {
         val r=page("AI Wellness & Eating Coach","Supportive tools, not diagnosis or medical advice.")
         r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
-        r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("SESSION REPORTS") { showReports() })
+        r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("AI / OFFLINE COACH") { showCoach() }); r.addView(btn("SESSION REPORTS") { showReports() })
         r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
         r.addView(btn("ANALYZE GITHUB REPOSITORY") { showRepo() })
         r.addView(txt("Important: face/eye detection cannot reliably identify chewing, swallowing, food or mistakes. This build does not yet provide validated automatic eating-action recognition.",13f))
@@ -121,6 +121,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
     private fun verifyProvider() { val ch=provider.selectedItemPosition; val k=key.text.toString().trim(); if(k.isBlank()) { toast("Enter a key"); return }; prefs.edit().putString("key_"+ch,k).putInt("provider",ch).apply(); val r=page("API verification","Testing the selected provider…"); response=txt("Testing…"); r.addView(response); r.addView(btn("BACK TO PROVIDERS") { showProviders() }); display(r); worker.execute { try { val ans=callProvider(ch,k,"Reply with exactly: API key test successful."); runOnUiThread { response.text="CONNECTED\n"+ans } } catch(e:Exception) { runOnUiThread { response.text="FAILED\n"+(e.message ?: "Unknown error")+"\nCheck key, model access, quota, billing and internet." } } } }
     private fun callProvider(ch:Int,k:String,p:String):String=when(ch) { 1->gemini(k,p); 2->claude(k,p); else->openai(k,p) }
+    private fun showCoach() {
+        val r=page("AI / Offline coach","Uses configured APIs when available; otherwise gives simple offline guidance.")
+        meal=field("Describe your meal, drink, pace or question",true); r.addView(meal)
+        response=txt("Your response will appear here.",15f); r.addView(response)
+        r.addView(btn("ASK COACH (ONLINE WITH OFFLINE FALLBACK)") { askAI() })
+        r.addView(btn("HOME") { showHome() })
+        display(r)
+    }
     private fun showReports() { val r=page("Session reports","Reports saved locally on this phone."); r.addView(txt(prefs.getString("session_reports","")?.ifBlank { "No completed sessions yet." } ?: "No completed sessions yet.")); r.addView(btn("HOME") { showHome() }); display(r) }
     private fun showJournal() { val r=page("Meal journal","Saved locally."); meal=field("Describe meal, drink or goal",true); r.addView(meal); r.addView(btn("SAVE CHECK-IN") { saveMeal() }); journal=txt(prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet."); r.addView(journal); r.addView(btn("HOME") { showHome() }); display(r) }
     private fun showRepo() { val r=page("GitHub repository analysis","Private repos require a read-only fine-grained token."); repoInput=field("owner/repository"); repoInput.setText("Manibhushan96/ai-wellness-eating-coach"); r.addView(repoInput); githubToken=field("Optional GitHub token"); r.addView(githubToken); r.addView(btn("ANALYZE REPOSITORY") { analyzeRepo() }); r.addView(btn("HOME") { showHome() }); display(r) }
