@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.speech.tts.TextToSpeech
 import android.view.ViewGroup
 import android.widget.*
@@ -26,6 +29,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipFile
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val prefs by lazy { getSharedPreferences("coach", MODE_PRIVATE) }
@@ -46,6 +52,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) startCamera() else status.text = "Camera disabled; other features remain available." }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) inspect(uri) }
+    private val foodPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) analyzeFoodPhoto(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,7 +81,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         root.addView(label("Meal / check-in",20f))
         meal=field("Describe food, drink, hunger, mood or goal (optional)",true); root.addView(meal)
         root.addView(button("Save meal / check-in") { saveMeal() })
+        root.addView(button("Choose food photo and estimate nutrition") { foodPicker.launch(arrayOf("image/*")) })
+        root.addView(label("Photo analysis uses your selected AI provider and API key. Portion sizes and nutrition are approximate; verify important dietary information.",12f))
         root.addView(button("Ask AI coach") { askAI() })
+        root.addView(button("Share meal or AI response") { shareContent() })
         root.addView(button("Speak response") { speak(response.text.toString()) })
         root.addView(label("AI response",20f))
         response=label("Enter an API key to enable provider-powered coaching."); root.addView(response)
@@ -117,6 +127,63 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } catch(e:Exception) { runOnUiThread { response.text="Request failed: ${e.message ?: "network error"}. Check API key, internet and billing." } }
         }
     }
+    private fun shareContent() {
+        val text=buildString {
+            val m=meal.text.toString().trim()
+            if(m.isNotBlank()) append("My wellness/meal check-in: $m\\n\\n")
+            append(response.text.toString().take(5000))
+        }.trim()
+        val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text)
+        startActivity(Intent.createChooser(intent,"Share wellness note"))
+    }
+
+    private fun analyzeFoodPhoto(uri:Uri) {
+        val apiKey=key.text.toString().trim()
+        if(apiKey.isBlank()) { toast("Add your selected AI provider API key first"); return }
+        val choice=provider.selectedItemPosition
+        prefs.edit().putString("key",apiKey).putInt("provider",choice).apply()
+        response.text="Preparing food photo…"
+        worker.execute {
+            try {
+                val original=contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: throw Exception("Could not read image")
+                val scale=minOf(1.0,1200.0/maxOf(original.width,original.height))
+                val bitmap=if(scale<1.0) Bitmap.createScaledBitmap(original,(original.width*scale).toInt().coerceAtLeast(1),(original.height*scale).toInt().coerceAtLeast(1),true) else original
+                val out=ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG,78,out)
+                if(bitmap!==original) bitmap.recycle()
+                original.recycle()
+                val encoded=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
+                val note=meal.text.toString().trim()
+                val prompt="Estimate the food and drinks visible in this photo. Be cautious: identify likely items, state assumptions about portion size, give a broad estimated calorie range and approximate protein/carbohydrate/fat ranges only when reasonable, note uncertainty and hidden ingredients, and suggest one balanced, non-restrictive improvement. Do not diagnose or infer health conditions. User notes: "+note.ifBlank { "No extra details." }+". Format clearly and say this is not a precise measurement."
+                val result=when(choice) { 1 -> geminiImage(apiKey,prompt,encoded); 2 -> claudeImage(apiKey,prompt,encoded); else -> openaiImage(apiKey,prompt,encoded) }
+                runOnUiThread { response.text=result; meal.setText(if(note.isBlank()) "Photo estimate: "+result.take(500) else note+"\\nPhoto estimate: "+result.take(500)); toast("Photo estimate ready; values are approximate") }
+            } catch(e:Exception) { runOnUiThread { response.text="Food photo analysis failed: ${e.message ?: "unknown error"}. Check API key, provider access, internet and billing." } }
+        }
+    }
+
+    private fun openaiImage(k:String,p:String,image:String):String {
+        val content=JSONArray()
+            .put(JSONObject().put("type","text").put("text",p))
+            .put(JSONObject().put("type","image_url").put("image_url",JSONObject().put("url","data:image/jpeg;base64,"+image).put("detail","low")))
+        val b=JSONObject().put("model","gpt-4o-mini").put("messages",JSONArray().put(JSONObject().put("role","user").put("content",content)))
+        return request("https://api.openai.com/v1/chat/completions",b,mapOf("Authorization" to "Bearer $k")).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+    }
+    private fun geminiImage(k:String,p:String,image:String):String {
+        val parts=JSONArray()
+            .put(JSONObject().put("text",p))
+            .put(JSONObject().put("inline_data",JSONObject().put("mime_type","image/jpeg").put("data",image)))
+        val b=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",parts)))
+        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
+        return request(url,b,emptyMap()).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+    }
+    private fun claudeImage(k:String,p:String,image:String):String {
+        val content=JSONArray()
+            .put(JSONObject().put("type","text").put("text",p))
+            .put(JSONObject().put("type","image").put("source",JSONObject().put("type","base64").put("media_type","image/jpeg").put("data",image)))
+        val b=JSONObject().put("model","claude-3-5-haiku-latest").put("max_tokens",900).put("messages",JSONArray().put(JSONObject().put("role","user").put("content",content)))
+        return request("https://api.anthropic.com/v1/messages",b,mapOf("x-api-key" to k,"anthropic-version" to "2023-06-01")).getJSONArray("content").getJSONObject(0).getString("text")
+    }
+
     private fun request(url:String, body:JSONObject, headers:Map<String,String>):JSONObject {
         val c=URL(url).openConnection() as HttpURLConnection
         c.requestMethod="POST"; c.connectTimeout=20000; c.readTimeout=45000; c.doOutput=true
@@ -154,7 +221,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val text=if(textFile) contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(10000) } ?: "" else ""
                 val report=buildString {
                     append("Basic file inspection\nName: $name\nMIME: $mime\nSize: ${if(size>=0) "$size bytes" else "unknown"}\n")
-                    if(name.endsWith(".apk",true)) append("\nAPK detected. Metadata only: this app does not execute, decompile or certify APKs as safe.\n")
+                    if(name.endsWith(".apk",true)) {
+                        append("\nAPK inspection (static, best-effort)\n")
+                        val temp=File(cacheDir,"inspection.apk")
+                        contentResolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                        try {
+                            val info=packageManager.getPackageArchiveInfo(temp.absolutePath,PackageManager.GET_PERMISSIONS)
+                            if(info!=null) {
+                                append("Package: ${info.packageName}\\nVersion: ${info.versionName ?: "unknown"}\\n")
+                                append("Requested permissions: ${(info.requestedPermissions ?: emptyArray()).joinToString { it }}\\n")
+                            } else append("Package metadata unavailable (APK may be invalid or use an unsupported format).\\n")
+                            ZipFile(temp).use { zip ->
+                                val entries=zip.entries(); var count=0; var dex=0; var native=0; var manifest=false
+                                while(entries.hasMoreElements() && count<5000) { val e=entries.nextElement(); count++; if(e.name.endsWith(".dex")) dex++; if(e.name.startsWith("lib/") && e.name.endsWith(".so")) native++; if(e.name=="AndroidManifest.xml") manifest=true }
+                                append("ZIP entries inspected: $count\\nDEX files: $dex\\nNative libraries: $native\\nManifest present: $manifest\\n")
+                            }
+                        } catch(_:Exception) { append("Could not read APK structure.\\n") } finally { temp.delete() }
+                        append("Static checks only. This does not decompile code, detect all malware, or certify an APK as safe.\\n")
+                    }
                     if(text.isNotBlank()) {
                         append("\nText preview:\n"); append(text.take(3500))
                         val checks=listOf("Possible key/token keyword" to Regex("(?i)(api[_-]?key|secret|token)"),"Cleartext HTTP URL" to Regex("http://"),"Android permission" to Regex("android.permission."))
