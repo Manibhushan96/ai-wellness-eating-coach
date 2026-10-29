@@ -423,7 +423,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nExpression: $smileText (not a mood reading)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth: $mouthText (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
         if(sessionActive && now-lastMetricLog>15000L) {
             lastMetricLog=now
-            val event="$timeStamp() — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
+            val event="${timeStamp()} — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
             sessionLog.add(event)
         }
         if(voice && now-lastSpeech>90000L) { lastSpeech=now; speak("Take a gentle pause and check in with what your body needs.") }
