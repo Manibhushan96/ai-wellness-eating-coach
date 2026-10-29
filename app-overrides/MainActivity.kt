@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) startCamera() else status.text = "Camera disabled; other features remain available." }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) inspect(uri) }
-    private val foodPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) analyzeFoodPhoto(uri) }
+    private val foodPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { selectedFoodUri=uri; toast("Image selected") } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,50 +62,70 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
     }
 
-    private fun ui() {
-        val root = LinearLayout(this).apply { orientation = 1; setPadding(18, 18, 18, 24); setBackgroundColor(0xFF10251B.toInt()) }
-        fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setTextColor(0xFFFFFFFF.toInt()); setPadding(2, 8, 2, 8) }
-        fun button(s: String, f: () -> Unit) = Button(this).apply { text=s; setOnClickListener { f() } }
-        fun field(h: String, multi: Boolean = false) = EditText(this).apply { hint=h; setTextColor(-1); setHintTextColor(0xFFB8C9BE.toInt()); setPadding(12,10,12,10); if(multi) minLines=3 }
-        root.addView(label("AI Wellness & Eating Coach", 24f))
-        root.addView(label("Supportive tools, not diagnosis or medical advice.", 13f))
-        preview = PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 260); scaleType=PreviewView.ScaleType.FILL_CENTER }
-        root.addView(preview)
-        status=label("Starting camera…"); root.addView(status)
-        root.addView(button("Toggle spoken prompts") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Take a gentle pause and check in with what you need.") })
-        root.addView(label("AI provider",20f))
-        provider=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("OpenAI","Google Gemini","Anthropic Claude")); setSelection(prefs.getInt("provider",0).coerceIn(0,2)) }
-        root.addView(provider)
-        key=field("Provider API key (stored on this phone)"); key.setText(prefs.getString("key","") ?: ""); root.addView(key)
-        root.addView(label("API use may incur charges. Keys stay in app preferences; do not share your phone. For production, use a secure backend.",12f))
-        root.addView(label("Meal / check-in",20f))
-        meal=field("Describe food, drink, hunger, mood or goal (optional)",true); root.addView(meal)
-        root.addView(button("Save meal / check-in") { saveMeal() })
-        root.addView(button("Choose food photo and estimate nutrition") { foodPicker.launch(arrayOf("image/*")) })
-        root.addView(label("Photo analysis uses your selected AI provider and API key. Portion sizes and nutrition are approximate; verify important dietary information.",12f))
-        root.addView(button("Ask AI coach") { askAI() })
-        root.addView(button("Share meal or AI response") { shareContent() })
-        root.addView(button("Speak response") { speak(response.text.toString()) })
-        root.addView(label("AI response",20f))
-        response=label("Enter an API key to enable provider-powered coaching."); root.addView(response)
-        root.addView(label("Inspect a file",20f))
-        root.addView(label("Choose source/text files for basic keyword checks or an APK for metadata inspection. This is not a full security audit or decompiler.",12f))
-        root.addView(button("Choose file to inspect") { picker.launch(arrayOf("*/*")) })
-        root.addView(label("Local meal journal",20f))
-        journal=label(""); root.addView(journal)
-        root.addView(label("Official integrations",20f))
-        root.addView(label("GitHub/social services require their own OAuth/API approval. This app does not collect social passwords or pretend to connect accounts.",12f))
-        root.addView(button("Open this GitHub project") { open("https://github.com/Manibhushan96/ai-wellness-eating-coach") })
-        root.addView(label("Analyze a GitHub repository",18f))
-        repoInput=field("Repository owner/name, e.g. octocat/Hello-World"); repoInput.setText("Manibhushan96/ai-wellness-eating-coach"); root.addView(repoInput)
-        githubToken=field("Optional GitHub fine-grained token for private repos"); root.addView(githubToken)
-        root.addView(button("Analyze repository metadata and file tree") { analyzeRepo() })
-        root.addView(button("Open OpenAI API keys") { open("https://platform.openai.com/api-keys") })
-        root.addView(button("Open Gemini API keys") { open("https://aistudio.google.com/app/apikey") })
-        root.addView(button("Open Anthropic console") { open("https://console.anthropic.com/") })
-        val scroll=ScrollView(this); scroll.addView(root); setContentView(scroll)
+    private var sessionActive = false
+    private var sessionStart = 0L
+    private val sessionLog = mutableListOf<String>()
+    private var selectedFoodUri: Uri? = null
+    private fun ui() { showHome() }
+    private fun page(title: String, subtitle: String = ""): LinearLayout {
+        val root = LinearLayout(this).apply { orientation=1; setPadding(18,18,18,24); setBackgroundColor(0xFF10251B.toInt()) }
+        root.addView(TextView(this).apply { text=title; textSize=24f; setTextColor(-1); setPadding(2,8,2,8) })
+        if (subtitle.isNotBlank()) root.addView(TextView(this).apply { text=subtitle; textSize=13f; setTextColor(0xFFD0DDD4.toInt()) })
+        return root
     }
-
+    private fun btn(s:String, f:()->Unit)=Button(this).apply { text=s; setOnClickListener { f() } }
+    private fun txt(s:String,size:Float=15f)=TextView(this).apply { text=s; textSize=size; setTextColor(-1); setPadding(2,8,2,8) }
+    private fun field(h:String,multi:Boolean=false)=EditText(this).apply { hint=h; setTextColor(-1); setHintTextColor(0xFFB8C9BE.toInt()); if(multi) minLines=3 }
+    private fun display(root:LinearLayout) { val s=ScrollView(this); s.addView(root); setContentView(s) }
+    private fun showHome() {
+        val r=page("AI Wellness & Eating Coach","Supportive tools, not diagnosis or medical advice.")
+        r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
+        r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("SESSION REPORTS") { showReports() })
+        r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
+        r.addView(btn("ANALYZE GITHUB REPOSITORY") { showRepo() })
+        r.addView(txt("Important: face/eye detection cannot reliably identify chewing, swallowing, food or mistakes. This build does not yet provide validated automatic eating-action recognition.",13f))
+        display(r)
+    }
+    private fun showSession() {
+        val r=page("Live eating session","Camera preview with spoken prompts. Stop any time.")
+        preview=PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(-1,0,1f); minimumHeight=440; scaleType=PreviewView.ScaleType.FILL_CENTER }; r.addView(preview)
+        status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
+        r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Take your time, sit comfortably, and pause whenever you need.") })
+        r.addView(btn(if(sessionActive) "END SESSION AND SAVE REPORT" else "START SESSION") { if(sessionActive) finishSession() else beginSession() })
+        r.addView(btn("HOME") { showHome() }); display(r)
+        if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
+    }
+    private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. Detection is limited to face/eye status; eating actions are not automatically classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
+    private fun finishSession() {
+        sessionActive=false; val end=System.currentTimeMillis(); val seconds=((end-sessionStart)/1000).coerceAtLeast(0)
+        val report="Eating session — "+SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date(sessionStart))+"\nStarted: "+SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date(sessionStart))+"\nEnded: "+timeStamp()+"\nDuration: "+(seconds/60)+" min "+(seconds%60)+" sec\n\n"+sessionLog.joinToString("\n")+"\n\nLimitations: no validated eating-action or mistake detection was performed."
+        val old=prefs.getString("session_reports","") ?: ""; prefs.edit().putString("session_reports",report+"\n\n----------------\n\n"+old).apply(); if(voice) speak("Session ended. The report is saved on this device."); showReports()
+    }
+    private fun showFood() {
+        val r=page("Food photo & nutrition","Image estimates are approximate and may require a paid API.")
+        meal=field("Optional food, drink, portion or ingredients",true); r.addView(meal)
+        r.addView(btn("TAKE FOOD PHOTO") { openFoodCamera() }); r.addView(btn("CHOOSE IMAGE FILE") { foodPicker.launch(arrayOf("image/*")) })
+        r.addView(btn("ANALYZE SELECTED FOOD PHOTO") { val u=selectedFoodUri; if(u==null) toast("Take or select a photo first") else analyzeFoodPhoto(u) })
+        r.addView(btn("HOME") { showHome() }); display(r)
+    }
+    private fun openFoodCamera() { try { startActivityForResult(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE),8041) } catch(e:Exception) { toast("Camera app unavailable; choose an image file.") } }
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) { super.onActivityResult(requestCode,resultCode,data); if(requestCode==8041 && resultCode==RESULT_OK) { val b=data?.extras?.get("data") as? Bitmap; if(b!=null) { val f=File(cacheDir,"food_capture.jpg"); f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG,88,it) }; selectedFoodUri=Uri.fromFile(f); toast("Photo captured. Tap analyze.") } } }
+    private fun showProviders() {
+        val r=page("AI provider manager","Save a separate key for each provider. A test request may consume credits.")
+        provider=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("OpenAI","Google Gemini","Anthropic Claude")); setSelection(prefs.getInt("provider",0).coerceIn(0,2)) }; r.addView(provider)
+        key=field("API key for selected provider"); key.setText(prefs.getString("key_"+provider.selectedItemPosition,"") ?: ""); r.addView(key)
+        provider.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener { override fun onNothingSelected(p:android.widget.AdapterView<*>?) {} ; override fun onItemSelected(p:android.widget.AdapterView<*>?,v:android.view.View?,pos:Int,id:Long) { key.setText(prefs.getString("key_"+pos,"") ?: "") } }
+        r.addView(btn("SAVE PROVIDER KEY") { prefs.edit().putString("key_"+provider.selectedItemPosition,key.text.toString().trim()).putInt("provider",provider.selectedItemPosition).apply(); toast("Saved on device") })
+        r.addView(btn("VERIFY KEY WITH TEST REQUEST") { verifyProvider() })
+        r.addView(txt("Fallback can use another provider only when its key is saved and that provider supports the task. No provider is guaranteed to have free credits.",13f))
+        r.addView(btn("OPEN OPENAI BILLING") { open("https://platform.openai.com/settings/organization/billing/overview") }); r.addView(btn("OPEN GEMINI API KEYS") { open("https://aistudio.google.com/app/apikey") }); r.addView(btn("OPEN ANTHROPIC CONSOLE") { open("https://console.anthropic.com/") }); r.addView(btn("HOME") { showHome() }); display(r)
+    }
+    private fun verifyProvider() { val ch=provider.selectedItemPosition; val k=key.text.toString().trim(); if(k.isBlank()) { toast("Enter a key"); return }; prefs.edit().putString("key_"+ch,k).putInt("provider",ch).apply(); val r=page("API verification","Testing the selected provider…"); response=txt("Testing…"); r.addView(response); r.addView(btn("BACK TO PROVIDERS") { showProviders() }); display(r); worker.execute { try { val ans=callProvider(ch,k,"Reply with exactly: API key test successful."); runOnUiThread { response.text="CONNECTED\n"+ans } } catch(e:Exception) { runOnUiThread { response.text="FAILED\n"+(e.message ?: "Unknown error")+"\nCheck key, model access, quota, billing and internet." } } } }
+    private fun callProvider(ch:Int,k:String,p:String):String=when(ch) { 1->gemini(k,p); 2->claude(k,p); else->openai(k,p) }
+    private fun showReports() { val r=page("Session reports","Reports saved locally on this phone."); r.addView(txt(prefs.getString("session_reports","")?.ifBlank { "No completed sessions yet." } ?: "No completed sessions yet.")); r.addView(btn("HOME") { showHome() }); display(r) }
+    private fun showJournal() { val r=page("Meal journal","Saved locally."); meal=field("Describe meal, drink or goal",true); r.addView(meal); r.addView(btn("SAVE CHECK-IN") { saveMeal() }); journal=txt(prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet."); r.addView(journal); r.addView(btn("HOME") { showHome() }); display(r) }
+    private fun showRepo() { val r=page("GitHub repository analysis","Private repos require a read-only fine-grained token."); repoInput=field("owner/repository"); repoInput.setText("Manibhushan96/ai-wellness-eating-coach"); r.addView(repoInput); githubToken=field("Optional GitHub token"); r.addView(githubToken); r.addView(btn("ANALYZE REPOSITORY") { analyzeRepo() }); r.addView(btn("HOME") { showHome() }); display(r) }
+    private fun timeStamp()=SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date())
     private fun saveMeal() {
         val entry=SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date())+" — "+meal.text.toString().trim().ifBlank { "Meal / snack check-in" }
         val old=prefs.getString("entries","") ?: ""
