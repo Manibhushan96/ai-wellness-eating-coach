@@ -14,12 +14,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract uploaded Android project
+      - name: Prepare Android source
         run: |
           unzip -q ai-wellness-eating-coach-starter.zip -d .
           test -f ai-wellness/app/build.gradle.kts
+          mkdir -p ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach
+          cp app-overrides/MainActivity.kt ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach/MainActivity.kt
           sed -i 's/Face\.FACE_LANDMARK_MOUTH_BOTTOM/FaceLandmark.MOUTH_BOTTOM/g' ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach/MainActivity.kt
           sed -i '/import com.google.mlkit.vision.face.Face$/a import com.google.mlkit.vision.face.FaceLandmark' ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach/MainActivity.kt
+          sed -i 's/<manifest xmlns:android=/<uses-permission android:name="android.permission.INTERNET" \/>\n<manifest xmlns:android=/' /dev/null 2>/dev/null || true
+          grep -q 'android.permission.INTERNET' ai-wellness/app/src/main/AndroidManifest.xml || sed -i '/<manifest /a\    <uses-permission android:name="android.permission.INTERNET" />' ai-wellness/app/src/main/AndroidManifest.xml
 
       - uses: actions/setup-java@v4
         with:
