@@ -37,6 +37,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var provider: Spinner
     private lateinit var key: EditText
     private lateinit var meal: EditText
+    private lateinit var repoInput: EditText
+    private lateinit var githubToken: EditText
     private lateinit var tts: TextToSpeech
     private var voice = false
     private var ttsReady = false
@@ -84,6 +86,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         root.addView(label("Official integrations",20f))
         root.addView(label("GitHub/social services require their own OAuth/API approval. This app does not collect social passwords or pretend to connect accounts.",12f))
         root.addView(button("Open this GitHub project") { open("https://github.com/Manibhushan96/ai-wellness-eating-coach") })
+        root.addView(label("Analyze a GitHub repository",18f))
+        repoInput=field("Repository owner/name, e.g. octocat/Hello-World"); repoInput.setText("Manibhushan96/ai-wellness-eating-coach"); root.addView(repoInput)
+        githubToken=field("Optional GitHub fine-grained token for private repos"); root.addView(githubToken)
+        root.addView(button("Analyze repository metadata and file tree") { analyzeRepo() })
         root.addView(button("Open OpenAI API keys") { open("https://platform.openai.com/api-keys") })
         root.addView(button("Open Gemini API keys") { open("https://aistudio.google.com/app/apikey") })
         root.addView(button("Open Anthropic console") { open("https://console.anthropic.com/") })
@@ -157,6 +163,49 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
                 runOnUiThread { response.text=report }
             } catch(e:Exception) { runOnUiThread { response.text="Inspection failed: ${e.message}" } }
+        }
+    }
+
+
+    private fun analyzeRepo() {
+        val repo=repoInput.text.toString().trim()
+        if(!repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) { toast("Enter owner/repository"); return }
+        val token=githubToken.text.toString().trim()
+        response.text="Checking GitHub repository…"
+        worker.execute {
+            try {
+                fun get(path:String):JSONObject {
+                    val c=URL("https://api.github.com/repos/"+repo+path).openConnection() as HttpURLConnection
+                    c.connectTimeout=15000; c.readTimeout=20000
+                    c.setRequestProperty("Accept","application/vnd.github+json")
+                    c.setRequestProperty("X-GitHub-Api-Version","2022-11-28")
+                    if(token.isNotBlank()) c.setRequestProperty("Authorization","Bearer "+token)
+                    val stream=if(c.responseCode in 200..299) c.inputStream else c.errorStream
+                    val raw=stream.bufferedReader().use { it.readText() }
+                    if(c.responseCode !in 200..299) throw Exception("GitHub HTTP ${c.responseCode}: ${raw.take(180)}")
+                    return JSONObject(raw)
+                }
+                val meta=get("")
+                val branch=meta.optString("default_branch","main")
+                val tree=get("/git/trees/"+java.net.URLEncoder.encode(branch,"UTF-8")+"?recursive=1")
+                val entries=tree.optJSONArray("tree") ?: JSONArray()
+                val files=mutableListOf<String>()
+                var kotlin=0; var java=0; var xml=0; var workflow=0; var gradle=0
+                for(i in 0 until entries.length()) {
+                    val e=entries.optJSONObject(i) ?: continue
+                    val path=e.optString("path")
+                    if(e.optString("type")=="blob") {
+                        files.add(path)
+                        if(path.endsWith(".kt")) kotlin++
+                        if(path.endsWith(".java")) java++
+                        if(path.endsWith(".xml")) xml++
+                        if(path.startsWith(".github/workflows/")) workflow++
+                        if(path.endsWith(".gradle") || path.endsWith(".gradle.kts")) gradle++
+                    }
+                }
+                val report="GitHub repository report\nName: ${meta.optString("full_name")}\nDescription: ${meta.optString("description","(none)")}\nDefault branch: $branch\nStars: ${meta.optInt("stargazers_count")} • Forks: ${meta.optInt("forks_count")} • Open issues: ${meta.optInt("open_issues_count")}\nFiles in tree: ${files.size}\nKotlin: $kotlin • Java: $java • XML: $xml • Gradle files: $gradle • Workflows: $workflow\n\nFirst files:\n"+files.take(80).joinToString("\n")
+                runOnUiThread { response.text=report }
+            } catch(e:Exception) { runOnUiThread { response.text="Repository analysis failed: ${e.message}. Private repositories need a token with read-only Contents/Metadata access." } }
         }
     }
 
