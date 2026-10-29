@@ -130,7 +130,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun shareContent() {
         val text=buildString {
             val m=meal.text.toString().trim()
-            if(m.isNotBlank()) append("My wellness/meal check-in: $m\\n\\n")
+            if(m.isNotBlank()) append("My wellness/meal check-in: $m\n\n")
             append(response.text.toString().take(5000))
         }.trim()
         val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text)
@@ -156,7 +156,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val note=meal.text.toString().trim()
                 val prompt="Estimate the food and drinks visible in this photo. Be cautious: identify likely items, state assumptions about portion size, give a broad estimated calorie range and approximate protein/carbohydrate/fat ranges only when reasonable, note uncertainty and hidden ingredients, and suggest one balanced, non-restrictive improvement. Do not diagnose or infer health conditions. User notes: "+note.ifBlank { "No extra details." }+". Format clearly and say this is not a precise measurement."
                 val result=when(choice) { 1 -> geminiImage(apiKey,prompt,encoded); 2 -> claudeImage(apiKey,prompt,encoded); else -> openaiImage(apiKey,prompt,encoded) }
-                runOnUiThread { response.text=result; meal.setText(if(note.isBlank()) "Photo estimate: "+result.take(500) else note+"\\nPhoto estimate: "+result.take(500)); toast("Photo estimate ready; values are approximate") }
+                runOnUiThread { response.text=result; meal.setText(if(note.isBlank()) "Photo estimate: "+result.take(500) else note+"\nPhoto estimate: "+result.take(500)); toast("Photo estimate ready; values are approximate") }
             } catch(e:Exception) { runOnUiThread { response.text="Food photo analysis failed: ${e.message ?: "unknown error"}. Check API key, provider access, internet and billing." } }
         }
     }
@@ -228,16 +228,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         try {
                             val info=packageManager.getPackageArchiveInfo(temp.absolutePath,PackageManager.GET_PERMISSIONS)
                             if(info!=null) {
-                                append("Package: ${info.packageName}\\nVersion: ${info.versionName ?: "unknown"}\\n")
-                                append("Requested permissions: ${(info.requestedPermissions ?: emptyArray()).joinToString { it }}\\n")
-                            } else append("Package metadata unavailable (APK may be invalid or use an unsupported format).\\n")
+                                append("Package: ${info.packageName}\nVersion: ${info.versionName ?: "unknown"}\n")
+                                append("Requested permissions: ${(info.requestedPermissions ?: emptyArray()).joinToString { it }}\n")
+                            } else append("Package metadata unavailable (APK may be invalid or use an unsupported format).\n")
                             ZipFile(temp).use { zip ->
                                 val entries=zip.entries(); var count=0; var dex=0; var native=0; var manifest=false
                                 while(entries.hasMoreElements() && count<5000) { val e=entries.nextElement(); count++; if(e.name.endsWith(".dex")) dex++; if(e.name.startsWith("lib/") && e.name.endsWith(".so")) native++; if(e.name=="AndroidManifest.xml") manifest=true }
-                                append("ZIP entries inspected: $count\\nDEX files: $dex\\nNative libraries: $native\\nManifest present: $manifest\\n")
+                                append("ZIP entries inspected: $count\nDEX files: $dex\nNative libraries: $native\nManifest present: $manifest\n")
                             }
-                        } catch(_:Exception) { append("Could not read APK structure.\\n") } finally { temp.delete() }
-                        append("Static checks only. This does not decompile code, detect all malware, or certify an APK as safe.\\n")
+                        } catch(_:Exception) { append("Could not read APK structure.\n") } finally { temp.delete() }
+                        append("Static checks only. This does not decompile code, detect all malware, or certify an APK as safe.\n")
                     }
                     if(text.isNotBlank()) {
                         append("\nText preview:\n"); append(text.take(3500))
