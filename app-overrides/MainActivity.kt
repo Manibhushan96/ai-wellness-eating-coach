@@ -1,0 +1,196 @@
+package com.manibhushan.wellnesscoach
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.view.ViewGroup
+import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.*
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+    private val prefs by lazy { getSharedPreferences("coach", MODE_PRIVATE) }
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var preview: PreviewView
+    private lateinit var status: TextView
+    private lateinit var response: TextView
+    private lateinit var journal: TextView
+    private lateinit var provider: Spinner
+    private lateinit var key: EditText
+    private lateinit var meal: EditText
+    private lateinit var tts: TextToSpeech
+    private var voice = false
+    private var ttsReady = false
+    private var lastSpeech = 0L
+
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) startCamera() else status.text = "Camera disabled; other features remain available." }
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) inspect(uri) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        tts = TextToSpeech(this, this)
+        ui()
+        refreshJournal()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun ui() {
+        val root = LinearLayout(this).apply { orientation = 1; setPadding(18, 18, 18, 24); setBackgroundColor(0xFF10251B.toInt()) }
+        fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setTextColor(0xFFFFFFFF.toInt()); setPadding(2, 8, 2, 8) }
+        fun button(s: String, f: () -> Unit) = Button(this).apply { text=s; setOnClickListener { f() } }
+        fun field(h: String, multi: Boolean = false) = EditText(this).apply { hint=h; setTextColor(-1); setHintTextColor(0xFFB8C9BE.toInt()); setPadding(12,10,12,10); if(multi) minLines=3 }
+        root.addView(label("AI Wellness & Eating Coach", 24f))
+        root.addView(label("Supportive tools, not diagnosis or medical advice.", 13f))
+        preview = PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 260); scaleType=PreviewView.ScaleType.FILL_CENTER }
+        root.addView(preview)
+        status=label("Starting camera…"); root.addView(status)
+        root.addView(button("Toggle spoken prompts") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Take a gentle pause and check in with what you need.") })
+        root.addView(label("AI provider",20f))
+        provider=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("OpenAI","Google Gemini","Anthropic Claude")); setSelection(prefs.getInt("provider",0).coerceIn(0,2)) }
+        root.addView(provider)
+        key=field("Provider API key (stored on this phone)"); key.setText(prefs.getString("key","") ?: ""); root.addView(key)
+        root.addView(label("API use may incur charges. Keys stay in app preferences; do not share your phone. For production, use a secure backend.",12f))
+        root.addView(label("Meal / check-in",20f))
+        meal=field("Describe food, drink, hunger, mood or goal (optional)",true); root.addView(meal)
+        root.addView(button("Save meal / check-in") { saveMeal() })
+        root.addView(button("Ask AI coach") { askAI() })
+        root.addView(button("Speak response") { speak(response.text.toString()) })
+        root.addView(label("AI response",20f))
+        response=label("Enter an API key to enable provider-powered coaching."); root.addView(response)
+        root.addView(label("Inspect a file",20f))
+        root.addView(label("Choose source/text files for basic keyword checks or an APK for metadata inspection. This is not a full security audit or decompiler.",12f))
+        root.addView(button("Choose file to inspect") { picker.launch(arrayOf("*/*")) })
+        root.addView(label("Local meal journal",20f))
+        journal=label(""); root.addView(journal)
+        root.addView(label("Official integrations",20f))
+        root.addView(label("GitHub/social services require their own OAuth/API approval. This app does not collect social passwords or pretend to connect accounts.",12f))
+        root.addView(button("Open this GitHub project") { open("https://github.com/Manibhushan96/ai-wellness-eating-coach") })
+        root.addView(button("Open OpenAI API keys") { open("https://platform.openai.com/api-keys") })
+        root.addView(button("Open Gemini API keys") { open("https://aistudio.google.com/app/apikey") })
+        root.addView(button("Open Anthropic console") { open("https://console.anthropic.com/") })
+        val scroll=ScrollView(this); scroll.addView(root); setContentView(scroll)
+    }
+
+    private fun saveMeal() {
+        val entry=SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date())+" — "+meal.text.toString().trim().ifBlank { "Meal / snack check-in" }
+        val old=prefs.getString("entries","") ?: ""
+        prefs.edit().putString("entries", if(old.isBlank()) entry else "$old\n$entry").apply()
+        refreshJournal(); toast("Saved locally")
+    }
+    private fun refreshJournal() { journal.text=prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet." }
+    private fun askAI() {
+        val apiKey=key.text.toString().trim()
+        if(apiKey.isBlank()) { toast("Add your API key first"); return }
+        val choice=provider.selectedItemPosition
+        prefs.edit().putString("key",apiKey).putInt("provider",choice).apply()
+        val prompt="Act as a kind, nonjudgmental general wellness and eating-habit coach. Do not diagnose or prescribe. Avoid shame, extreme diets, calorie obsession, or inferring hunger/emotions from facial appearance. Encourage balanced nourishment and professional help when appropriate. User check-in: "+meal.text.toString().ifBlank { "Give a gentle general wellness check-in." }
+        response.text="Thinking…"
+        worker.execute {
+            try {
+                val result=when(choice) { 1 -> gemini(apiKey,prompt); 2 -> claude(apiKey,prompt); else -> openai(apiKey,prompt) }
+                runOnUiThread { response.text=result; if(voice) speak(result) }
+            } catch(e:Exception) { runOnUiThread { response.text="Request failed: ${e.message ?: "network error"}. Check API key, internet and billing." } }
+        }
+    }
+    private fun request(url:String, body:JSONObject, headers:Map<String,String>):JSONObject {
+        val c=URL(url).openConnection() as HttpURLConnection
+        c.requestMethod="POST"; c.connectTimeout=20000; c.readTimeout=45000; c.doOutput=true
+        c.setRequestProperty("Content-Type","application/json")
+        headers.forEach { (k,v)->c.setRequestProperty(k,v) }
+        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val stream=if(c.responseCode in 200..299) c.inputStream else c.errorStream
+        val raw=stream.bufferedReader().use { it.readText() }
+        if(c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}: ${raw.take(250)}")
+        return JSONObject(raw)
+    }
+    private fun openai(k:String,p:String):String {
+        val b=JSONObject().put("model","gpt-4o-mini").put("messages",JSONArray().put(JSONObject().put("role","user").put("content",p)))
+        return request("https://api.openai.com/v1/chat/completions",b,mapOf("Authorization" to "Bearer $k")).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+    }
+    private fun gemini(k:String,p:String):String {
+        val b=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",p)))))
+        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
+        return request(url,b,emptyMap()).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+    }
+    private fun claude(k:String,p:String):String {
+        val b=JSONObject().put("model","claude-3-5-haiku-latest").put("max_tokens",700).put("messages",JSONArray().put(JSONObject().put("role","user").put("content",p)))
+        return request("https://api.anthropic.com/v1/messages",b,mapOf("x-api-key" to k,"anthropic-version" to "2023-06-01")).getJSONArray("content").getJSONObject(0).getString("text")
+    }
+
+    private fun inspect(uri:Uri) {
+        response.text="Inspecting file…"
+        worker.execute {
+            try {
+                var name="selected-file"
+                contentResolver.query(uri,null,null,null,null)?.use { c -> val i=c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME); if(c.moveToFirst()&&i>=0) name=c.getString(i) ?: name }
+                val mime=contentResolver.getType(uri) ?: "unknown"
+                val size=contentResolver.openAssetFileDescriptor(uri,"r")?.use { it.length } ?: -1
+                val textFile=name.endsWith(".kt",true)||name.endsWith(".java",true)||name.endsWith(".xml",true)||name.endsWith(".json",true)||name.endsWith(".md",true)||name.endsWith(".txt",true)||name.endsWith(".gradle",true)
+                val text=if(textFile) contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(10000) } ?: "" else ""
+                val report=buildString {
+                    append("Basic file inspection\nName: $name\nMIME: $mime\nSize: ${if(size>=0) "$size bytes" else "unknown"}\n")
+                    if(name.endsWith(".apk",true)) append("\nAPK detected. Metadata only: this app does not execute, decompile or certify APKs as safe.\n")
+                    if(text.isNotBlank()) {
+                        append("\nText preview:\n"); append(text.take(3500))
+                        val checks=listOf("Possible key/token keyword" to Regex("(?i)(api[_-]?key|secret|token)"),"Cleartext HTTP URL" to Regex("http://"),"Android permission" to Regex("android.permission."))
+                        append("\n\nKeyword checks: "+checks.filter { it.second.containsMatchIn(text) }.joinToString { it.first }.ifBlank { "No matches found" })
+                    } else if(!name.endsWith(".apk",true)) append("\nBinary or unsupported file; no deep analysis performed.")
+                }
+                runOnUiThread { response.text=report }
+            } catch(e:Exception) { runOnUiThread { response.text="Inspection failed: ${e.message}" } }
+        }
+    }
+
+    private fun startCamera() {
+        val future=ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val cam=future.get()
+                val p=Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+                val opts=FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL).build()
+                val detector=FaceDetection.getClient(opts)
+                val analysis=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                analysis.setAnalyzer(worker) { proxy ->
+                    val image=proxy.image
+                    if(image==null) proxy.close() else detector.process(InputImage.fromMediaImage(image,proxy.imageInfo.rotationDegrees))
+                        .addOnSuccessListener { faces->runOnUiThread { observe(faces) } }
+                        .addOnFailureListener { runOnUiThread { status.text="On-device observation unavailable." } }
+                        .addOnCompleteListener { proxy.close() }
+                }
+                cam.unbindAll(); cam.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,p,analysis)
+                status.text="Camera active • on-device observation"
+            } catch(e:Exception) { status.text="Camera unavailable: ${e.message}" }
+        },ContextCompat.getMainExecutor(this))
+    }
+    private fun observe(faces:List<Face>) {
+        val f=faces.maxByOrNull { it.boundingBox.width()*it.boundingBox.height() }
+        if(f==null) { status.text="No face detected. Camera is optional."; return }
+        val l=f.leftEyeOpenProbability; val r=f.rightEyeOpenProbability
+        status.text="Face detected • eye-open estimates ${l?.let { (it*100).toInt() } ?: "—"}% / ${r?.let { (it*100).toInt() } ?: "—"}%. This cannot infer eating or emotion."
+        if(voice && System.currentTimeMillis()-lastSpeech>90000L) { lastSpeech=System.currentTimeMillis(); speak("Take a gentle pause and check in with what your body needs.") }
+    }
+    private fun speak(s:String) { if(ttsReady && voice && s.isNotBlank()) tts.speak(s.take(1000),TextToSpeech.QUEUE_FLUSH,null,"coach") }
+    override fun onInit(s:Int) { ttsReady=s==TextToSpeech.SUCCESS; if(ttsReady) tts.language=Locale.getDefault() }
+    private fun toast(s:String) = Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+    private fun open(url:String) { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
+    override fun onDestroy() { super.onDestroy(); worker.shutdown(); if(::tts.isInitialized) { tts.stop(); tts.shutdown() } }
+}
