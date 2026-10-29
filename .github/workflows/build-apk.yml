@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -45,9 +45,14 @@ jobs:
         working-directory: ai-wellness
         run: gradle --no-daemon assembleDebug
 
-      - uses: actions/upload-artifact@v4
+      - name: Publish APK as a GitHub Release asset
+        uses: softprops/action-gh-release@v2
         with:
-          name: app-debug-apk
-          path: ai-wellness/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          tag_name: apk-build-${{ github.run_number }}
+          name: Android APK build ${{ github.run_number }}
+          body: |
+            Automatically built debug APK from the main branch.
+            This is a test build, not a Play Store release. Review permissions and test before relying on it.
+          prerelease: true
+          files: ai-wellness/app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
