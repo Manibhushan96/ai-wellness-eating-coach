@@ -1,0 +1,47 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract uploaded Android project
+        run: |
+          unzip -q ai-wellness-eating-coach-starter.zip -d .
+          test -f ai-wellness/app/build.gradle.kts
+          # Correct the ML Kit landmark constant in the starter source.
+          sed -i 's/Face\.FACE_LANDMARK_MOUTH_BOTTOM/FaceLandmark.MOUTH_BOTTOM/g' ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach/MainActivity.kt
+          sed -i '/import com.google.mlkit.vision.face.Face$/a import com.google.mlkit.vision.face.FaceLandmark' ai-wellness/app/src/main/java/com/manibhushan/wellnesscoach/MainActivity.kt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: ai-wellness
+        run: gradle --no-daemon assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: ai-wellness/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
