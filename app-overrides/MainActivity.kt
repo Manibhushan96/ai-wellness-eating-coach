@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         meal=field("Describe your meal, drink, pace or question",true); r.addView(meal)
         response=txt("Your response will appear here.",15f); r.addView(response)
         r.addView(btn("ASK COACH (ONLINE WITH OFFLINE FALLBACK)") { askAI() })
+        r.addView(btn("OFFLINE AGENT ONLY — NO API / NO INTERNET") { val note=meal.text.toString().trim(); response.text=offlineCoach(note); if(voice) speak(response.text) })
         r.addView(btn("HOME") { showHome() })
         display(r)
     }
@@ -147,15 +148,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
     private fun refreshJournal() { journal.text=prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet." }
     private fun offlineCoach(note: String): String {
-        val n=note.lowercase(Locale.getDefault())
+        val n=note.trim().lowercase(Locale.getDefault())
         val tips=mutableListOf<String>()
-        tips.add("Offline coach (no AI API used):")
-        if(n.contains("water") || n.contains("drink")) tips.add("Take comfortable, unhurried sips. Sit upright and stop if you cough, choke, or feel unwell.")
-        if(n.contains("fast") || n.contains("quick") || n.contains("rush")) tips.add("Try slowing down, putting the utensil down between bites, and checking whether you are ready for the next bite.")
-        if(n.contains("full") || n.contains("enough") || n.contains("stop")) tips.add("It is okay to pause or stop when you feel comfortably satisfied. You do not need to finish everything.")
-        if(n.contains("hungry") || n.contains("snack") || n.contains("meal")) tips.add("Choose a satisfying meal or snack that fits your needs; include a mix of foods when available.")
-        if(tips.size==1) tips.add("Sit comfortably, take a gentle pause, eat at a comfortable pace, and notice your own hunger and fullness cues without judgment.")
-        tips.add("This is a simple offline rule-based helper, not a language model. It cannot see or reliably detect eating actions.")
+        tips.add("LOCAL OFFLINE WELLNESS AGENT")
+        tips.add("Mode: on-device rules and guidance. No API key, internet, or paid service is used.")
+        when {
+            n.isBlank() || n in listOf("hi","hello","hey","start") ->
+                tips.add("Hi. I can help you check in with pace, hydration, hunger/fullness, balanced meals, and your session observations. Try asking: “I'm eating too fast”, “I'm thirsty”, or “I feel full”.")
+            listOf("water","drink","thirst","hydration","sip").any { n.contains(it) } ->
+                tips.add("Hydration check: sit comfortably and take small, unhurried sips according to your needs. Do not force fluids. Stop and seek appropriate help if drinking causes repeated coughing, choking, or difficulty swallowing.")
+            listOf("fast","quick","rush","speed","chew","chewing","bite").any { n.contains(it) } ->
+                tips.add("Pace check: try one comfortable bite at a time, put the utensil down between bites, and allow yourself time before the next bite. This app cannot confirm chewing from the camera.")
+            listOf("full","enough","stop","satisfied","stuffed").any { n.contains(it) } ->
+                tips.add("Fullness check: pausing or stopping when comfortably satisfied is okay. You do not have to finish food just because it is on the plate.")
+            listOf("hungry","snack","meal","food","eat","eating").any { n.contains(it) } ->
+                tips.add("Meal check: choose food that satisfies you and fits your preferences. When practical, combine sources of energy with protein, fruit/vegetables, and fibre. One meal does not need to be perfect.")
+            listOf("calorie","calories","weight","diet","lose weight").any { n.contains(it) } ->
+                tips.add("Nutrition note: a camera cannot measure calories accurately. Portion size, cooking oil, sauces, and hidden ingredients can change estimates substantially. Avoid extreme restriction; seek a registered dietitian for personal advice.")
+            listOf("mood","sad","angry","happy","emotion","stress","anxious").any { n.contains(it) } ->
+                tips.add("I can't determine your mood or mental state from facial appearance. If useful, describe how you feel in your own words; try a slow breath and a brief, judgment-free check-in.")
+            listOf("photo","picture","what is this","identify").any { n.contains(it) } ->
+                tips.add("This offline mode has no bundled image-recognition model, so it cannot identify food in a photo. Describe the food and approximate portion for general guidance.")
+            listOf("camera","detect","chew","swallow","drinking","recognition","recognize").any { n.contains(it) } ->
+                tips.add("Current on-device vision estimates face presence, eye-open probability, approximate blink count, smile signal, head angles, and a rough mouth-area movement proxy. These are not validated eating-action detections; this build cannot reliably recognize bites, chewing, swallowing, or drinking.")
+            else ->
+                tips.add("Try a simple check-in: What are you eating or drinking? How hungry or comfortably full do you feel? Would a pause, a drink, or a slower pace help? I can offer general guidance, but I cannot diagnose or replace a clinician.")
+        }
+        tips.add("Safety and limits: this is a small offline rule-based assistant packaged in the APK, not a generative language model. It does not infer emotion, diagnose conditions, or automatically know what you ate.")
         return tips.joinToString("\n\n")
     }
     private fun askAI() {
