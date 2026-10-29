@@ -132,18 +132,34 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         refreshJournal(); toast("Saved locally")
     }
     private fun refreshJournal() { journal.text=prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet." }
+    private fun offlineCoach(note: String): String {
+        val n=note.lowercase(Locale.getDefault())
+        val tips=mutableListOf<String>()
+        tips.add("Offline coach (no AI API used):")
+        if(n.contains("water") || n.contains("drink")) tips.add("Take comfortable, unhurried sips. Sit upright and stop if you cough, choke, or feel unwell.")
+        if(n.contains("fast") || n.contains("quick") || n.contains("rush")) tips.add("Try slowing down, putting the utensil down between bites, and checking whether you are ready for the next bite.")
+        if(n.contains("full") || n.contains("enough") || n.contains("stop")) tips.add("It is okay to pause or stop when you feel comfortably satisfied. You do not need to finish everything.")
+        if(n.contains("hungry") || n.contains("snack") || n.contains("meal")) tips.add("Choose a satisfying meal or snack that fits your needs; include a mix of foods when available.")
+        if(tips.size==1) tips.add("Sit comfortably, take a gentle pause, eat at a comfortable pace, and notice your own hunger and fullness cues without judgment.")
+        tips.add("This is a simple offline rule-based helper, not a language model. It cannot see or reliably detect eating actions.")
+        return tips.joinToString("\n\n")
+    }
     private fun askAI() {
-        val apiKey=key.text.toString().trim()
-        if(apiKey.isBlank()) { toast("Add your API key first"); return }
-        val choice=provider.selectedItemPosition
-        prefs.edit().putString("key",apiKey).putInt("provider",choice).apply()
-        val prompt="Act as a kind, nonjudgmental general wellness and eating-habit coach. Do not diagnose or prescribe. Avoid shame, extreme diets, calorie obsession, or inferring hunger/emotions from facial appearance. Encourage balanced nourishment and professional help when appropriate. User check-in: "+meal.text.toString().ifBlank { "Give a gentle general wellness check-in." }
-        response.text="Thinking…"
+        val note=try { meal.text.toString().trim() } catch (_:Exception) { "" }
+        val prompt="Act as a kind, nonjudgmental general wellness and eating-habit coach. Do not diagnose or prescribe. Avoid shame, extreme diets, calorie obsession, or inferring hunger/emotions from facial appearance. Encourage balanced nourishment and professional help when appropriate. User check-in: "+note.ifBlank { "Give a gentle general wellness check-in." }
+        response.text="Trying configured providers…"
         worker.execute {
-            try {
-                val result=when(choice) { 1 -> gemini(apiKey,prompt); 2 -> claude(apiKey,prompt); else -> openai(apiKey,prompt) }
-                runOnUiThread { response.text=result; if(voice) speak(result) }
-            } catch(e:Exception) { runOnUiThread { response.text="Request failed: ${e.message ?: "network error"}. Check API key, internet and billing." } }
+            var result=""
+            var lastError:Exception?=null
+            val preferred=prefs.getInt("provider",0).coerceIn(0,2)
+            for (candidate in listOf(preferred,(preferred+1)%3,(preferred+2)%3)) {
+                val saved=prefs.getString("key_"+candidate,"") ?: ""
+                if(saved.isBlank()) continue
+                try { result=callProvider(candidate,saved,prompt); prefs.edit().putInt("provider",candidate).apply(); break }
+                catch(e:Exception) { lastError=e }
+            }
+            if(result.isBlank()) result=offlineCoach(note)+"\n\nOnline providers unavailable: "+(lastError?.message ?: "No API keys saved.")
+            runOnUiThread { response.text=result; if(voice) speak(result) }
         }
     }
     private fun shareContent() {
@@ -157,10 +173,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun analyzeFoodPhoto(uri:Uri) {
-        val apiKey=key.text.toString().trim()
-        if(apiKey.isBlank()) { toast("Add your selected AI provider API key first"); return }
-        val choice=provider.selectedItemPosition
-        prefs.edit().putString("key",apiKey).putInt("provider",choice).apply()
+        val choice=prefs.getInt("provider",0).coerceIn(0,2)
+        val configuredKey=prefs.getString("key_"+choice,"") ?: ""
+        if(configuredKey.isBlank()) { toast("Save a provider API key in AI Provider Manager first"); return }
         response.text="Preparing food photo…"
         worker.execute {
             try {
@@ -174,8 +189,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val encoded=Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
                 val note=meal.text.toString().trim()
                 val prompt="Estimate the food and drinks visible in this photo. Be cautious: identify likely items, state assumptions about portion size, give a broad estimated calorie range and approximate protein/carbohydrate/fat ranges only when reasonable, note uncertainty and hidden ingredients, and suggest one balanced, non-restrictive improvement. Do not diagnose or infer health conditions. User notes: "+note.ifBlank { "No extra details." }+". Format clearly and say this is not a precise measurement."
-                val result=when(choice) { 1 -> geminiImage(apiKey,prompt,encoded); 2 -> claudeImage(apiKey,prompt,encoded); else -> openaiImage(apiKey,prompt,encoded) }
-                runOnUiThread { response.text=result; meal.setText(if(note.isBlank()) "Photo estimate: "+result.take(500) else note+"\nPhoto estimate: "+result.take(500)); toast("Photo estimate ready; values are approximate") }
+                var result=""
+                var lastError:Exception?=null
+                for(candidate in listOf(choice,(choice+1)%3,(choice+2)%3)) {
+                    val k=prefs.getString("key_"+candidate,"") ?: ""
+                    if(k.isBlank()) continue
+                    try {
+                        result=when(candidate) { 1 -> geminiImage(k,prompt,encoded); 2 -> claudeImage(k,prompt,encoded); else -> openaiImage(k,prompt,encoded) }
+                        prefs.edit().putInt("provider",candidate).apply()
+                        break
+                    } catch(e:Exception) { lastError=e }
+                }
+                if(result.isBlank()) result="Offline mode cannot identify food in a photo. Please describe the food manually.\n\n"+offlineCoach(note)+"\n\nProvider errors: "+(lastError?.message ?: "No working configured provider.")
+                runOnUiThread { response.text=result; try { meal.setText(if(note.isBlank()) "Photo estimate: "+result.take(500) else note+"\nPhoto estimate: "+result.take(500)) } catch (_:Exception) {}; toast("Analysis finished; verify any nutrition estimates") }
             } catch(e:Exception) { runOnUiThread { response.text="Food photo analysis failed: ${e.message ?: "unknown error"}. Check API key, provider access, internet and billing." } }
         }
     }
@@ -192,7 +218,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .put(JSONObject().put("text",p))
             .put(JSONObject().put("inline_data",JSONObject().put("mime_type","image/jpeg").put("data",image)))
         val b=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",parts)))
-        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
+        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
         return request(url,b,emptyMap()).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
     }
     private fun claudeImage(k:String,p:String,image:String):String {
@@ -220,7 +246,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
     private fun gemini(k:String,p:String):String {
         val b=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",p)))))
-        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
+        val url="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key="+java.net.URLEncoder.encode(k,"UTF-8")
         return request(url,b,emptyMap()).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
     }
     private fun claude(k:String,p:String):String {
