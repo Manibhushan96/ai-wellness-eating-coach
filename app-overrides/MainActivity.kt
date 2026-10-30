@@ -81,11 +81,36 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun txt(s:String,size:Float=15f)=TextView(this).apply { text=s; textSize=size; setTextColor(-1); setPadding(2,8,2,8) }
     private fun field(h:String,multi:Boolean=false)=EditText(this).apply { hint=h; setTextColor(-1); setHintTextColor(0xFFB8C9BE.toInt()); if(multi) minLines=3 }
     private fun display(root:LinearLayout) { val s=ScrollView(this); s.addView(root); setContentView(s) }
+    private fun showPrivacy() {
+        val r=page("Privacy & your data","Your journal, mood check-ins and session reports are stored in this app's local preferences. Sharing is always initiated by you.")
+        r.addView(txt("Camera: the live-session screen requests camera access for on-device face signals. Leave that screen or revoke camera permission in Android settings to stop/disable access. Camera signals are not a diagnosis or a reliable mood assessment.",14f))
+        r.addView(btn("EXPORT MY WELLNESS DATA") {
+            val backup = "AI WELLNESS COACH — LOCAL DATA EXPORT\nExported: " + timeStamp() +
+                "\n\nMEAL JOURNAL\n" + (prefs.getString("entries", "") ?: "") +
+                "\n\nMOOD HISTORY\n" + (prefs.getString("mood_history", "") ?: "") +
+                "\n\nSESSION REPORTS\n" + (prefs.getString("session_reports", "") ?: "")
+            shareText("Wellness data export", backup)
+        })
+        r.addView(btn("DELETE JOURNAL, MOOD HISTORY & SESSION REPORTS") {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Delete personal wellness records?")
+                .setMessage("This permanently clears locally saved meal entries, mood check-ins and session reports from this app. Provider settings and API keys are not changed.")
+                .setNegativeButton("CANCEL", null)
+                .setPositiveButton("DELETE") { _, _ ->
+                    prefs.edit().remove("entries").remove("mood_history").remove("session_reports").apply()
+                    toast("Local wellness records deleted")
+                    showPrivacy()
+                }.show()
+        })
+        r.addView(btn("HOME") { showHome() })
+        display(r)
+    }
+
     private fun showHome() {
         val r=page("AI Wellness & Eating Coach","Supportive tools, not diagnosis or medical advice.")
         r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
         r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("AI / OFFLINE COACH") { showCoach() }); r.addView(btn("SESSION REPORTS") { showReports() })
-        r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
+        r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("PRIVACY, EXPORT & DELETE DATA") { showPrivacy() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
         r.addView(btn("ANALYZE GITHUB REPOSITORY") { showRepo() })
         r.addView(txt("Important: face/eye detection cannot reliably identify chewing, swallowing, food or mistakes. This build does not yet provide validated automatic eating-action recognition.",13f))
         display(r)
