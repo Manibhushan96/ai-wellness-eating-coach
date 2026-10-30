@@ -96,7 +96,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
         meal=field("Optional: what are you eating/drinking and approximate portion?",true); r.addView(meal)
         r.addView(btn("ANALYZE SESSION — AI + FREE DATA") { analyzeLiveSession() })
-        r.addView(btn("CHECK IN: MY MOOD & FEELINGS") { showMoodCheckIn() })
+        r.addView(btn("MOOD CHECK-IN — BEFORE EATING") { showMoodCheckIn("before eating") })
+        r.addView(btn("MOOD CHECK-IN — AFTER / DURING EATING") { showMoodCheckIn(if (sessionActive) "during eating" else "after eating") })
         r.addView(btn("LOOK UP FOOD IN FREE DATABASE") { lookupFreeFood() })
         r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Voice coach enabled. I will offer gentle reminders, not claim to detect eating actions.") })
         r.addView(btn("COACH ME NOW — SPEAK A TIP") { val tip=nextSessionTip(); response.text=tip; if(voice) speak(tip) else toast("Enable spoken coaching first"); if(sessionActive) sessionLog.add(timeStamp()+" — Manual coach tip: "+tip) })
@@ -104,15 +105,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("HOME") { showHome() }); display(r)
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
     }
-    private fun showMoodCheckIn() {
+    private fun showMoodCheckIn(stage: String = if (sessionActive) "during eating" else "general check-in") {
         val moods = arrayOf("Calm / comfortable", "Happy / content", "Stressed / anxious", "Sad / low", "Frustrated / overwhelmed", "Tired / low energy", "Hungry", "Very hungry", "Satisfied / comfortably full", "Uncomfortably full", "Nauseated / unwell", "Other / prefer not to say")
         android.app.AlertDialog.Builder(this)
-            .setTitle("How are you feeling right now?")
+            .setTitle("How are you feeling — $stage?")
             .setMessage("Your self-report is the source of truth. Camera expressions cannot reliably tell your mood or feelings.")
             .setSingleChoiceItems(moods, -1) { dialog, which ->
                 val selected = moods[which]
-                val note = timeStamp() + " — Self-reported mood/feeling: " + selected
+                val note = timeStamp() + " — Mood ($stage): " + selected
                 if (sessionActive) sessionLog.add(note)
+                val history = prefs.getString("mood_history", "") ?: ""
+                prefs.edit().putString("mood_history", (note + "\n" + history).take(20000)).apply()
                 response.text = "You reported: $selected. " + when (selected) {
                     "Stressed / anxious", "Frustrated / overwhelmed" -> "Try one slow comfortable breath and take your time. Skip this if breathing exercises feel uncomfortable."
                     "Very hungry" -> "Consider whether you are ready for a satisfying meal or snack; no need to rush."
@@ -132,7 +135,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); blinkCount=0; previousEyesClosed=false; previousMouthY=null; lastMetricLog=0L; lastMouthMovementAt=0L; sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. On-device signals are estimates only; eating/drinking/chewing are not classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
     private fun finishSession() {
         sessionActive=false; val end=System.currentTimeMillis(); val seconds=((end-sessionStart)/1000).coerceAtLeast(0)
-        val report="Eating session — "+SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date(sessionStart))+"\nStarted: "+SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date(sessionStart))+"\nEnded: "+timeStamp()+"\nDuration: "+(seconds/60)+" min "+(seconds%60)+" sec\n\n"+sessionLog.joinToString("\n")+"\n\nLimitations: no validated eating-action or mistake detection was performed."
+        val faceRecords=sessionLog.count { it.contains("Face metrics") }
+        val moodRecords=sessionLog.filter { it.contains("Mood (") }
+        val foodNotes=try { meal.text.toString().trim() } catch (_:Exception) { "" }
+        val report="Eating session — "+SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date(sessionStart))+"\nStarted: "+SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date(sessionStart))+"\nEnded: "+timeStamp()+"\nDuration: "+(seconds/60)+" min "+(seconds%60)+" sec\nFood / portion notes: "+foodNotes.ifBlank { "Not provided" }+"\nCamera metric log entries: "+faceRecords+" (signals only, not mood or eating-action recognition)\nSelf-reported mood check-ins: "+moodRecords.size+"\n"+moodRecords.joinToString("\n")+"\n\nSESSION LOG\n"+sessionLog.joinToString("\n")+"\n\nLimitations: no validated eating-action, food-image, emotion, or mistake detection was performed unless a separately identified model/API was explicitly used."
         val old=prefs.getString("session_reports","") ?: ""; prefs.edit().putString("session_reports",report+"\n\n----------------\n\n"+old).apply(); if(voice) speak("Session ended. The report is saved on this device."); showReports()
     }
     private fun showFood() {
@@ -250,6 +256,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         meal=field("Describe meal, portion, drinks, hunger/fullness or goal",true); r.addView(meal)
         r.addView(btn("SAVE CHECK-IN") { saveMeal() })
         r.addView(btn("ANALYZE JOURNAL OFFLINE") { val report=offlineJournalAnalysis(); Toast.makeText(this, "Journal analysis ready below", Toast.LENGTH_SHORT).show(); journal.text=report })
+        r.addView(btn("VIEW MOOD & FEELINGS HISTORY") { journal.text = prefs.getString("mood_history", "")?.ifBlank { "No mood check-ins yet. Use the mood check-in buttons during a session." } ?: "No mood check-ins yet." })
         r.addView(btn("SHARE JOURNAL") { shareText("Wellness meal journal",prefs.getString("entries","No entries yet.") ?: "No entries yet.") })
         journal=txt(prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet."); r.addView(journal)
         r.addView(btn("HOME") { showHome() }); display(r)
