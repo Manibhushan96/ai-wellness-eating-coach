@@ -94,7 +94,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val r=page("Live eating session","Camera preview with spoken prompts. Stop any time.")
         preview=PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(-1,0,1f); minimumHeight=440; scaleType=PreviewView.ScaleType.FILL_CENTER }; r.addView(preview)
         status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
-        r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Take your time, sit comfortably, and pause whenever you need.") })
+        r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Voice coach enabled. I will offer gentle reminders, not claim to detect eating actions.") })
+        r.addView(btn("COACH ME NOW — SPEAK A TIP") { val tip=nextSessionTip(); response.text=tip; if(voice) speak(tip) else toast("Enable spoken coaching first"); if(sessionActive) sessionLog.add(timeStamp()+" — Manual coach tip: "+tip) })
         r.addView(btn(if(sessionActive) "END SESSION AND SAVE REPORT" else "START SESSION") { if(sessionActive) finishSession() else beginSession() })
         r.addView(btn("HOME") { showHome() }); display(r)
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
@@ -137,6 +138,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("OFFLINE AGENT ONLY — NO API / NO INTERNET") { val note=meal.text.toString().trim(); response.text=offlineCoach(note); if(voice) speak(response.text.toString()) })
         r.addView(btn("HOME") { showHome() })
         display(r)
+    }
+
+    private fun nextSessionTip():String {
+        val tips=listOf(
+            "Take your time. Try a comfortable bite, chew as feels natural, and swallow before taking the next bite.",
+            "Pause for a moment and notice whether you are still hungry, comfortably satisfied, or would like a drink.",
+            "Sit in a comfortable, upright position while eating. If you cough, choke, or have trouble swallowing, stop eating and seek appropriate help.",
+            "There is no perfect pace. Put your utensil down for a moment if that feels helpful; avoid forcing yourself to eat more or less.",
+            "Take a gentle breath and check how you feel. I cannot see or verify your bites, chewing, swallowing, food, or emotions from this camera."
+        )
+        val idx=((System.currentTimeMillis()/60000L)%tips.size).toInt()
+        return tips[idx]
     }
 
     private fun showReports() {
@@ -426,6 +439,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun showRepo() {
+        val r=page("GitHub repository analysis","Reads public repository metadata; a token may be needed for private repositories.")
+        repoInput=field("Repository, for example owner/repository"); r.addView(repoInput)
+        githubToken=field("Optional GitHub token (read-only; never share it)",true); r.addView(githubToken)
+        response=txt("Repository summary will appear here."); r.addView(response)
+        r.addView(btn("ANALYZE REPOSITORY") { analyzeRepo() })
+        r.addView(btn("HOME") { showHome() }); display(r)
+    }
+
     private fun startCamera() {
         val future=ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -481,7 +503,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val event="${timeStamp()} — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
             sessionLog.add(event)
         }
-        if(voice && now-lastSpeech>90000L) { lastSpeech=now; speak("Take a gentle pause and check in with what your body needs.") }
+        if(sessionActive && voice && now-lastSpeech>90000L) {
+            lastSpeech=now
+            val tip=nextSessionTip()
+            speak(tip)
+            sessionLog.add(timeStamp()+" — Spoken coach reminder: "+tip)
+        }
     }
     private fun speak(s:String) { if(ttsReady && voice && s.isNotBlank()) tts.speak(s.take(1000),TextToSpeech.QUEUE_FLUSH,null,"coach") }
     override fun onInit(s:Int) { ttsReady=s==TextToSpeech.SUCCESS; if(ttsReady) tts.language=Locale.getDefault() }
