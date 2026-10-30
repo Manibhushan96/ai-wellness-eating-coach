@@ -110,7 +110,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         meal=field("Optional food, drink, portion or ingredients",true); r.addView(meal)
         response=txt("Choose or capture a food photo, then tap analyze."); r.addView(response)
         r.addView(btn("TAKE FOOD PHOTO") { openFoodCamera() }); r.addView(btn("CHOOSE IMAGE FILE") { foodPicker.launch(arrayOf("image/*")) })
-        r.addView(btn("ANALYZE SELECTED FOOD PHOTO") { val u=selectedFoodUri; if(u==null) toast("Take or select a photo first") else analyzeFoodPhoto(u) })
+        r.addView(btn("ANALYZE SELECTED FOOD PHOTO (ONLINE)") { val u=selectedFoodUri; if(u==null) toast("Take or select a photo first") else analyzeFoodPhoto(u) })
+        r.addView(btn("ANALYZE FOOD TEXT OFFLINE") { response.text=offlineFoodAnalysis(meal.text.toString().trim()) })
+        r.addView(txt("Offline analysis uses the food description you type; it cannot identify the photo without an image model.",13f))
         r.addView(btn("HOME") { showHome() }); display(r)
     }
     private fun openFoodCamera() { try { startActivityForResult(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE),8041) } catch(e:Exception) { toast("Camera app unavailable; choose an image file.") } }
@@ -136,9 +138,62 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("HOME") { showHome() })
         display(r)
     }
-    private fun showReports() { val r=page("Session reports","Reports saved locally on this phone."); r.addView(txt(prefs.getString("session_reports","")?.ifBlank { "No completed sessions yet." } ?: "No completed sessions yet.")); r.addView(btn("HOME") { showHome() }); display(r) }
-    private fun showJournal() { val r=page("Meal journal","Saved locally."); meal=field("Describe meal, drink or goal",true); r.addView(meal); r.addView(btn("SAVE CHECK-IN") { saveMeal() }); journal=txt(prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet."); r.addView(journal); r.addView(btn("HOME") { showHome() }); display(r) }
-    private fun showRepo() { val r=page("GitHub repository analysis","Private repos require a read-only fine-grained token."); repoInput=field("owner/repository"); repoInput.setText("Manibhushan96/ai-wellness-eating-coach"); r.addView(repoInput); githubToken=field("Optional GitHub token"); r.addView(githubToken); r.addView(btn("ANALYZE REPOSITORY") { analyzeRepo() }); r.addView(btn("HOME") { showHome() }); display(r) }
+
+    private fun showReports() {
+        val r=page("Session reports","Reports saved locally on this phone.")
+        r.addView(txt(prefs.getString("session_reports","")?.ifBlank { "No completed sessions yet." } ?: "No completed sessions yet."))
+        r.addView(btn("SHARE REPORT") { shareText("Wellness session reports",prefs.getString("session_reports","No reports yet.") ?: "No reports yet.") })
+        r.addView(btn("HOME") { showHome() }); display(r)
+    }
+    private fun showJournal() {
+        val r=page("Meal journal","Entries are stored locally on this phone.")
+        meal=field("Describe meal, portion, drinks, hunger/fullness or goal",true); r.addView(meal)
+        r.addView(btn("SAVE CHECK-IN") { saveMeal() })
+        r.addView(btn("ANALYZE JOURNAL OFFLINE") { val report=offlineJournalAnalysis(); Toast.makeText(this, "Journal analysis ready below", Toast.LENGTH_SHORT).show(); journal.text=report })
+        r.addView(btn("SHARE JOURNAL") { shareText("Wellness meal journal",prefs.getString("entries","No entries yet.") ?: "No entries yet.") })
+        journal=txt(prefs.getString("entries","")?.ifBlank { "No entries yet." } ?: "No entries yet."); r.addView(journal)
+        r.addView(btn("HOME") { showHome() }); display(r)
+    }
+    private fun shareText(title:String,body:String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,body),"Share " + title))
+    }
+    private data class FoodInfo(val kcal:Int,val protein:Int,val carbs:Int,val fat:Int,val fibre:Int,val serving:String)
+    private val foodTable by lazy { mapOf(
+        "rice" to FoodInfo(205,4,45,0,1,"1 cup cooked"), "roti" to FoodInfo(120,3,20,3,3,"1 medium roti"),
+        "chapati" to FoodInfo(120,3,20,3,3,"1 medium chapati"), "idli" to FoodInfo(60,2,12,0,1,"1 medium idli"),
+        "dosa" to FoodInfo(170,4,25,6,2,"1 medium plain dosa"), "oats" to FoodInfo(150,5,27,3,4,"1 cup cooked"),
+        "egg" to FoodInfo(78,6,1,5,0,"1 large egg"), "banana" to FoodInfo(105,1,27,0,3,"1 medium banana"),
+        "apple" to FoodInfo(95,0,25,0,4,"1 medium apple"), "milk" to FoodInfo(122,8,12,5,0,"1 cup whole milk"),
+        "curd" to FoodInfo(100,6,8,4,0,"1 cup plain curd"), "yogurt" to FoodInfo(100,6,8,4,0,"1 cup plain yogurt"),
+        "dal" to FoodInfo(180,12,30,2,8,"1 cup cooked dal"), "lentil" to FoodInfo(180,12,30,2,8,"1 cup cooked lentils"),
+        "chicken" to FoodInfo(230,35,0,9,0,"100 g cooked chicken"), "paneer" to FoodInfo(265,18,6,20,0,"100 g paneer"),
+        "tofu" to FoodInfo(145,16,4,9,2,"100 g tofu"), "salad" to FoodInfo(50,2,10,0,4,"1 bowl salad"),
+        "bread" to FoodInfo(80,3,15,1,1,"1 slice bread"), "potato" to FoodInfo(160,4,37,0,4,"1 medium potato"),
+        "almond" to FoodInfo(164,6,6,14,4,"28 g almonds"), "nuts" to FoodInfo(170,5,6,15,3,"28 g mixed nuts"),
+        "orange" to FoodInfo(62,1,15,0,3,"1 medium orange"), "juice" to FoodInfo(110,2,26,0,0,"1 cup juice"),
+        "coffee" to FoodInfo(5,0,0,0,0,"1 cup black coffee"), "tea" to FoodInfo(2,0,0,0,0,"1 cup plain tea")
+    ) }
+    private fun offlineFoodAnalysis(note:String):String {
+        if(note.isBlank()) return "Type the food and approximate portion first. Example: 2 idli, 1 cup sambar, tea with milk."
+        val n=note.lowercase(Locale.getDefault())
+        val matches=foodTable.filterKeys { key -> Regex("\\b"+Regex.escape(key)+"\\b").containsMatchIn(n) }
+        if(matches.isEmpty()) return "OFFLINE FOOD CHECK\nI couldn't match a food in my small built-in reference list. Try common foods and portions. Include cooking method, oil/ghee, sauces and drink additions. This is not photo recognition."
+        val lines=matches.map { (name,info) -> "• " + name + " — approx " + info.kcal + " kcal; protein " + info.protein + " g, carbs " + info.carbs + " g, fat " + info.fat + " g, fibre " + info.fibre + " g per " + info.serving }
+        val kcal=matches.values.sumOf { it.kcal }; val protein=matches.values.sumOf { it.protein }; val carbs=matches.values.sumOf { it.carbs }; val fat=matches.values.sumOf { it.fat }; val fibre=matches.values.sumOf { it.fibre }
+        return "OFFLINE FOOD ESTIMATE (rough reference servings)\nInput: " + note + "\n\n" + lines.joinToString("\n") + "\n\nIf you had one reference serving of each matched item: about " + kcal + " kcal, protein " + protein + " g, carbs " + carbs + " g, fat " + fat + " g, fibre " + fibre + " g.\n\nCounts are not inferred from your text. Mixed dishes, oil, brands and portions change results. Treat this as a rough guide, not a precise nutrition measurement."
+    }
+    private fun offlineJournalAnalysis():String {
+        val raw=prefs.getString("entries","") ?: ""
+        if(raw.isBlank()) return "No journal entries yet. Save meal check-ins first."
+        val entries=raw.lines().filter { it.isNotBlank() }
+        fun count(pattern:String)=entries.count { it.contains(Regex(pattern,RegexOption.IGNORE_CASE)) }
+        val water=count("water|hydration")
+        val fruit=count("fruit|apple|banana|orange|berries")
+        val veg=count("vegetable|veggie|salad|spinach|broccoli")
+        val protein=count("egg|chicken|fish|dal|lentil|bean|tofu|paneer|yogurt|curd")
+        val pace=count("fast|rush|quick|slow|chew|pace")
+        return "OFFLINE JOURNAL SUMMARY\nSaved entries: " + entries.size + "\nEntries mentioning water/hydration: " + water + "\nEntries mentioning fruit: " + fruit + "\nEntries mentioning vegetables: " + veg + "\nEntries mentioning protein foods: " + protein + "\nEntries mentioning eating pace: " + pace + "\n\nThese are keyword counts, not a nutritional assessment.\n\nRecent entries:\n" + entries.takeLast(5).joinToString("\n")
+    }
     private fun timeStamp()=SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.getDefault()).format(Date())
     private fun saveMeal() {
         val entry=SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(Date())+" — "+meal.text.toString().trim().ifBlank { "Meal / snack check-in" }
