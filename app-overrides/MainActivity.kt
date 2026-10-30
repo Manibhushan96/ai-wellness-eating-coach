@@ -96,6 +96,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
         meal=field("Optional: what are you eating/drinking and approximate portion?",true); r.addView(meal)
         r.addView(btn("ANALYZE SESSION — AI + FREE DATA") { analyzeLiveSession() })
+        r.addView(btn("CHECK IN: MY MOOD & FEELINGS") { showMoodCheckIn() })
         r.addView(btn("LOOK UP FOOD IN FREE DATABASE") { lookupFreeFood() })
         r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Voice coach enabled. I will offer gentle reminders, not claim to detect eating actions.") })
         r.addView(btn("COACH ME NOW — SPEAK A TIP") { val tip=nextSessionTip(); response.text=tip; if(voice) speak(tip) else toast("Enable spoken coaching first"); if(sessionActive) sessionLog.add(timeStamp()+" — Manual coach tip: "+tip) })
@@ -103,6 +104,31 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("HOME") { showHome() }); display(r)
         if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera() else permission.launch(Manifest.permission.CAMERA)
     }
+    private fun showMoodCheckIn() {
+        val moods = arrayOf("Calm / comfortable", "Happy / content", "Stressed / anxious", "Sad / low", "Frustrated / overwhelmed", "Tired / low energy", "Hungry", "Very hungry", "Satisfied / comfortably full", "Uncomfortably full", "Nauseated / unwell", "Other / prefer not to say")
+        android.app.AlertDialog.Builder(this)
+            .setTitle("How are you feeling right now?")
+            .setMessage("Your self-report is the source of truth. Camera expressions cannot reliably tell your mood or feelings.")
+            .setSingleChoiceItems(moods, -1) { dialog, which ->
+                val selected = moods[which]
+                val note = timeStamp() + " — Self-reported mood/feeling: " + selected
+                if (sessionActive) sessionLog.add(note)
+                response.text = "You reported: $selected. " + when (selected) {
+                    "Stressed / anxious", "Frustrated / overwhelmed" -> "Try one slow comfortable breath and take your time. Skip this if breathing exercises feel uncomfortable."
+                    "Very hungry" -> "Consider whether you are ready for a satisfying meal or snack; no need to rush."
+                    "Satisfied / comfortably full" -> "You can pause or stop eating if that feels right for you."
+                    "Uncomfortably full", "Nauseated / unwell" -> "Pause eating and attend to your comfort. Seek medical advice for severe, persistent, or concerning symptoms."
+                    "Tired / low energy" -> "Consider a rest and water if you are thirsty."
+                    else -> "Thanks for checking in. There is no right or wrong feeling to report."
+                }
+                if (voice) speak(response.text.toString())
+                toast("Mood check-in saved" + if (sessionActive) " to this session" else "")
+                dialog.dismiss()
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
     private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); blinkCount=0; previousEyesClosed=false; previousMouthY=null; lastMetricLog=0L; lastMouthMovementAt=0L; sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. On-device signals are estimates only; eating/drinking/chewing are not classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
     private fun finishSession() {
         sessionActive=false; val end=System.currentTimeMillis(); val seconds=((end-sessionStart)/1000).coerceAtLeast(0)
@@ -558,7 +584,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             previousMouthY=normalizedY
             mouthText=if(now-lastMouthMovementAt<1500L) "mouth-area movement signal" else "no clear mouth-area movement signal"
         } else previousMouthY=null
-        status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nExpression: $smileText (not a mood reading)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth: $mouthText (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
+        status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nVisible expression signal: $smileText (cannot determine mood/feelings)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth: $mouthText (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
         if(sessionActive && now-lastMetricLog>15000L) {
             lastMetricLog=now
             val event="${timeStamp()} — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
