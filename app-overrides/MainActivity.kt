@@ -94,6 +94,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val r=page("Live eating session","Camera preview with spoken prompts. Stop any time.")
         preview=PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(-1,0,1f); minimumHeight=440; scaleType=PreviewView.ScaleType.FILL_CENTER }; r.addView(preview)
         status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
+        meal=field("Optional: what are you eating/drinking and approximate portion?",true); r.addView(meal)
+        r.addView(btn("ANALYZE SESSION — AI + FREE DATA") { analyzeLiveSession() })
+        r.addView(btn("LOOK UP FOOD IN FREE DATABASE") { lookupFreeFood() })
         r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Voice coach enabled. I will offer gentle reminders, not claim to detect eating actions.") })
         r.addView(btn("COACH ME NOW — SPEAK A TIP") { val tip=nextSessionTip(); response.text=tip; if(voice) speak(tip) else toast("Enable spoken coaching first"); if(sessionActive) sessionLog.add(timeStamp()+" — Manual coach tip: "+tip) })
         r.addView(btn(if(sessionActive) "END SESSION AND SAVE REPORT" else "START SESSION") { if(sessionActive) finishSession() else beginSession() })
@@ -138,6 +141,64 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         r.addView(btn("OFFLINE AGENT ONLY — NO API / NO INTERNET") { val note=meal.text.toString().trim(); response.text=offlineCoach(note); if(voice) speak(response.text.toString()) })
         r.addView(btn("HOME") { showHome() })
         display(r)
+    }
+
+    private fun analyzeLiveSession() {
+        val duration=if(sessionStart>0) ((System.currentTimeMillis()-sessionStart).coerceAtLeast(0)/60000L) else 0L
+        val observations=sessionLog.takeLast(20).joinToString("\n").ifBlank { "No session observations recorded yet." }
+        val food=try { meal.text.toString().trim() } catch (_:Exception) { "" }
+        val prompt="Analyze this wellness session supportively. Separate observed facts from unknowns. Do not claim to detect bites, chewing, swallowing, drinking, food portions, mood, or eating errors from face signals. Give a summary, limitations, two gentle suggestions, and questions to improve accuracy. Do not diagnose or prescribe. Duration minutes: "+duration+"; food/portion notes: "+food.ifBlank { "Not provided" }+"; on-device log:\n"+observations
+        response.text="Analyzing session…"
+        val local=offlineSessionAnalysis(food,duration,observations)
+        worker.execute {
+            var result=""
+            var lastError:Exception?=null
+            val preferred=prefs.getInt("provider",0).coerceIn(0,2)
+            for(candidate in listOf(preferred,(preferred+1)%3,(preferred+2)%3)) {
+                val k=prefs.getString("key_"+candidate,"") ?: ""
+                if(k.isBlank()) continue
+                try { result=callProvider(candidate,k,prompt); break } catch(e:Exception) { lastError=e }
+            }
+            if(result.isBlank()) result=local+"\n\nOnline AI unavailable: "+(lastError?.message ?: "No API keys saved.")+"\nOffline analysis used; no paid service required."
+            runOnUiThread { response.text=result; if(voice) speak(result) }
+            if(sessionActive) sessionLog.add(timeStamp()+" — Session analysis completed (AI or offline fallback).")
+        }
+    }
+
+    private fun offlineSessionAnalysis(food:String,duration:Long,observations:String):String {
+        val blink=Regex("estimated blink count=(\\d+)").findAll(observations).mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }.lastOrNull()
+        return "SESSION ANALYTICS — OFFLINE\n\nDuration so far: "+duration+" minutes.\n\nFood/portion notes: "+food.ifBlank { "Not provided; add your own notes for better feedback." }+"\n\nFace observation records: "+sessionLog.count { it.contains("Face metrics") }+"\n\nLast logged blink estimate: "+(blink?.toString() ?: "not available")+"\n\nCamera limits: face/eye/head signals are not reliable indicators of eating speed, chewing, swallowing, hydration, mood or correctness.\n\nGentle suggestions: sit comfortably upright; take comfortable bites and allow time to chew and swallow before the next bite; pause occasionally to check hunger and fullness; drink according to thirst and personal needs.\n\nFor more useful analytics, add meal, portion, hunger before/after, fullness, drinks and concerns in your own words."
+    }
+
+    private fun lookupFreeFood() {
+        val query=try { meal.text.toString().trim() } catch (_:Exception) { "" }
+        if(query.isBlank()) { toast("Enter a food name or product first"); return }
+        response.text="Searching Open Food Facts (free public food database)…"
+        worker.execute {
+            try {
+                val url="https://world.openfoodfacts.org/cgi/search.pl?action=process&search_terms="+java.net.URLEncoder.encode(query,"UTF-8")+"&search_simple=1&json=1&page_size=5"
+                val c=URL(url).openConnection() as HttpURLConnection
+                c.connectTimeout=12000; c.readTimeout=15000
+                c.setRequestProperty("User-Agent","AIWellnessEatingCoach/1.0 (Android app)")
+                val raw=(if(c.responseCode in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
+                if(c.responseCode !in 200..299) throw Exception("Database HTTP "+c.responseCode)
+                val products=JSONObject(raw).optJSONArray("products") ?: JSONArray()
+                val out=StringBuilder("OPEN FOOD FACTS — PUBLIC DATABASE\nSearch: "+query+"\nValues depend on product labels and serving basis; verify the package.\n\n")
+                var shown=0
+                for(i in 0 until products.length()) {
+                    val p=products.optJSONObject(i) ?: continue
+                    val name=p.optString("product_name").ifBlank { p.optString("generic_name") }
+                    if(name.isBlank()) continue
+                    val nutr=p.optJSONObject("nutriments") ?: JSONObject()
+                    out.append("• ").append(name).append("\n")
+                    val brand=p.optString("brands"); if(brand.isNotBlank()) out.append("Brand: ").append(brand).append("\n")
+                    out.append("Per 100 g (when provided): energy ").append(nutr.opt("energy-kcal_100g") ?: "n/a").append(" kcal; protein ").append(nutr.opt("proteins_100g") ?: "n/a").append(" g; carbs ").append(nutr.opt("carbohydrates_100g") ?: "n/a").append(" g; fat ").append(nutr.opt("fat_100g") ?: "n/a").append(" g; fiber ").append(nutr.opt("fiber_100g") ?: "n/a").append(" g\n\n")
+                    shown++; if(shown>=5) break
+                }
+                if(shown==0) out.append("No matching products found. Try a shorter name or use offline food analysis.")
+                runOnUiThread { response.text=out.toString(); if(voice) speak("Food database search complete. Please verify product and serving details.") }
+            } catch(e:Exception) { runOnUiThread { response.text="Free food database lookup failed: "+(e.message ?: "network error")+". Check internet, or use offline food analysis." } }
+        }
     }
 
     private fun nextSessionTip():String {
