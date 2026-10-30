@@ -81,6 +81,42 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun txt(s:String,size:Float=15f)=TextView(this).apply { text=s; textSize=size; setTextColor(-1); setPadding(2,8,2,8) }
     private fun field(h:String,multi:Boolean=false)=EditText(this).apply { hint=h; setTextColor(-1); setHintTextColor(0xFFB8C9BE.toInt()); if(multi) minLines=3 }
     private fun display(root:LinearLayout) { val s=ScrollView(this); s.addView(root); setContentView(s) }
+    private fun showWeeklyDashboard() {
+        val r=page("Weekly wellness dashboard","A simple summary of records you chose to save in the last 7 days. This is not a medical assessment.")
+        val cutoff = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -6) }.time
+        val dayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val mealLines = (prefs.getString("entries", "") ?: "").lines().filter { it.isNotBlank() && it.length >= 10 && it.substring(0,10).matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && try { !dayFormat.parse(it.substring(0,10))!!.before(cutoff) } catch (_:Exception) { false } }
+        val moodLines = (prefs.getString("mood_history", "") ?: "").lines().filter { it.contains("Mood (") && it.length >= 10 && try { !dayFormat.parse(it.substring(0,10))!!.before(cutoff) } catch (_:Exception) { false } }
+        val hydrationLines = (prefs.getString("hydration_history", "") ?: "").lines().filter { it.isNotBlank() && it.length >= 10 && try { !dayFormat.parse(it.substring(0,10))!!.before(cutoff) } catch (_:Exception) { false } }
+        val reports = prefs.getString("session_reports", "") ?: ""
+        val sessionDates = Regex("Eating session — (\\d{4}-\\d{2}-\\d{2})").findAll(reports).map { it.groupValues[1] }.filter { try { !dayFormat.parse(it)!!.before(cutoff) } catch (_:Exception) { false } }.toList()
+        val durationMinutes = Regex("Duration: (\\d+) min").findAll(reports).map { it.groupValues[1].toIntOrNull() ?: 0 }.toList()
+        r.addView(txt("LAST 7 DAYS",18f))
+        r.addView(txt("Meal / food journal check-ins: ${mealLines.size}"))
+        r.addView(txt("Self-reported mood check-ins: ${moodLines.size}"))
+        r.addView(txt("Hydration check-ins: ${hydrationLines.size}"))
+        r.addView(txt("Completed sessions: ${sessionDates.size}"))
+        r.addView(txt("Recorded session time (all saved reports): ${durationMinutes.sum()} minutes"))
+        r.addView(txt("MOOD CHECK-IN SUMMARY",18f))
+        if (moodLines.isEmpty()) r.addView(txt("No mood check-ins recorded in the last 7 days."))
+        else moodLines.groupBy { line -> line.substringAfter("Mood (").substringBefore("):") }.forEach { (stage, rows) -> r.addView(txt("$stage: ${rows.size}")) }
+        r.addView(txt("This dashboard counts entries only. It cannot determine whether a meal was healthy, whether you drank enough water, or infer emotions from camera signals.",13f))
+        r.addView(btn("LOG A HYDRATION CHECK-IN") { showHydrationCheckIn() })
+        r.addView(btn("SHARE WEEKLY SUMMARY") { shareText("Weekly wellness summary", "Last 7 days\\nMeal check-ins: ${mealLines.size}\\nMood check-ins: ${moodLines.size}\\nHydration check-ins: ${hydrationLines.size}\\nCompleted sessions: ${sessionDates.size}\\nRecorded session time: ${durationMinutes.sum()} minutes") })
+        r.addView(btn("HOME") { showHome() }); display(r)
+    }
+    private fun showHydrationCheckIn() {
+        val choices = arrayOf("Water — 1 glass", "Water — 2 glasses", "Other drink", "I am thirsty (not logged as a drink)")
+        android.app.AlertDialog.Builder(this).setTitle("Hydration check-in")
+            .setMessage("Record what you choose to report. This does not measure your hydration status.")
+            .setItems(choices) { dialog, which ->
+                val entry = timeStamp() + " — " + choices[which]
+                val old = prefs.getString("hydration_history", "") ?: ""
+                prefs.edit().putString("hydration_history", (entry + "\\n" + old).take(12000)).apply()
+                toast("Hydration check-in saved"); dialog.dismiss()
+            }.setNegativeButton("CANCEL", null).show()
+    }
+
     private fun showPrivacy() {
         val r=page("Privacy & your data","Your journal, mood check-ins and session reports are stored in this app's local preferences. Sharing is always initiated by you.")
         r.addView(txt("Camera: the live-session screen requests camera access for on-device face signals. Leave that screen or revoke camera permission in Android settings to stop/disable access. Camera signals are not a diagnosis or a reliable mood assessment.",14f))
@@ -97,7 +133,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .setMessage("This permanently clears locally saved meal entries, mood check-ins and session reports from this app. Provider settings and API keys are not changed.")
                 .setNegativeButton("CANCEL", null)
                 .setPositiveButton("DELETE") { _, _ ->
-                    prefs.edit().remove("entries").remove("mood_history").remove("session_reports").apply()
+                    prefs.edit().remove("entries").remove("mood_history").remove("session_reports").remove("hydration_history").apply()
                     toast("Local wellness records deleted")
                     showPrivacy()
                 }.show()
@@ -108,7 +144,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun showHome() {
         val r=page("AI Wellness & Eating Coach","Supportive tools, not diagnosis or medical advice.")
-        r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
+        r.addView(btn("WEEKLY WELLNESS DASHBOARD") { showWeeklyDashboard() }); r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
         r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("AI / OFFLINE COACH") { showCoach() }); r.addView(btn("SESSION REPORTS") { showReports() })
         r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("PRIVACY, EXPORT & DELETE DATA") { showPrivacy() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
         r.addView(btn("ANALYZE GITHUB REPOSITORY") { showRepo() })
