@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var sessionStart = 0L
     private val sessionLog = mutableListOf<String>()
     private var selectedFoodUri: Uri? = null
+    private var useFrontCamera = true
     private var previousMouthY: Float? = null
     private var previousEyesClosed = false
     private var blinkCount = 0
@@ -145,7 +146,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun showHome() {
         val r=page("AI Wellness & Eating Coach","Supportive tools, not diagnosis or medical advice.")
-        r.addView(btn("WEEKLY WELLNESS DASHBOARD") { showWeeklyDashboard() }); r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
+        r.addView(btn("WEEKLY WELLNESS DASHBOARD") { showWeeklyDashboard() }); r.addView(btn(if (prefs.getBoolean("offline_only", true)) "PROCESSING: OFFLINE ONLY" else "PROCESSING: ONLINE AI ENABLED") { val next=!prefs.getBoolean("offline_only",true); prefs.edit().putBoolean("offline_only",next).apply(); toast(if(next) "Offline-only mode enabled" else "Online AI enabled; provider charges may apply"); showHome() }); r.addView(btn("START LIVE SESSION") { showSession() }); r.addView(btn("FOOD PHOTO: CAMERA OR FILE") { showFood() })
         r.addView(btn("AI PROVIDERS & KEY VERIFICATION") { showProviders() }); r.addView(btn("AI / OFFLINE COACH") { showCoach() }); r.addView(btn("SESSION REPORTS") { showReports() })
         r.addView(btn("MEAL JOURNAL") { showJournal() }); r.addView(btn("PRIVACY, EXPORT & DELETE DATA") { showPrivacy() }); r.addView(btn("INSPECT FILE / APK") { picker.launch(arrayOf("*/*")) })
         r.addView(btn("ANALYZE GITHUB REPOSITORY") { showRepo() })
@@ -157,7 +158,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         preview=PreviewView(this).apply { layoutParams=LinearLayout.LayoutParams(-1,0,1f); minimumHeight=440; scaleType=PreviewView.ScaleType.FILL_CENTER }; r.addView(preview)
         status=txt("Camera starting…"); r.addView(status); response=txt("Session not started."); r.addView(response)
         meal=field("Optional: what are you eating/drinking and approximate portion?",true); r.addView(meal)
-        r.addView(btn("ANALYZE SESSION — AI + FREE DATA") { analyzeLiveSession() })
+        r.addView(btn("SWITCH CAMERA: "+if(useFrontCamera) "FRONT → REAR" else "REAR → FRONT") { useFrontCamera=!useFrontCamera; startCamera() })
+        r.addView(btn("ANALYZE SESSION — OFFLINE / OPTIONAL ONLINE") { analyzeLiveSession() })
         r.addView(btn("MOOD CHECK-IN — BEFORE EATING") { showMoodCheckIn("before eating") })
         r.addView(btn("EATING HABIT CHECK-IN — PACE & AWARENESS") { showEatingHabitCheckIn() })
         r.addView(btn("MOOD CHECK-IN — AFTER / DURING EATING") { showMoodCheckIn(if (sessionActive) "during eating" else "after eating") })
@@ -249,13 +251,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun openFoodCamera() { try { startActivityForResult(Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE),8041) } catch(e:Exception) { toast("Camera app unavailable; choose an image file.") } }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) { super.onActivityResult(requestCode,resultCode,data); if(requestCode==8041 && resultCode==RESULT_OK) { val b=data?.extras?.get("data") as? Bitmap; if(b!=null) { val f=File(cacheDir,"food_capture.jpg"); f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG,88,it) }; selectedFoodUri=Uri.fromFile(f); toast("Photo captured. Tap analyze.") } } }
     private fun showProviders() {
-        val r=page("AI provider manager","Save a separate key for each provider. A test request may consume credits.")
+        val r=page("AI provider manager","Offline-only processing is the default. Enable online AI on the home screen only when you choose to send data to a provider.")
         provider=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("OpenAI","Google Gemini","Anthropic Claude")); setSelection(prefs.getInt("provider",0).coerceIn(0,2)) }; r.addView(provider)
         key=field("API key for selected provider"); key.setText(prefs.getString("key_"+provider.selectedItemPosition,"") ?: ""); r.addView(key)
         provider.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener { override fun onNothingSelected(p:android.widget.AdapterView<*>?) {} ; override fun onItemSelected(p:android.widget.AdapterView<*>?,v:android.view.View?,pos:Int,id:Long) { key.setText(prefs.getString("key_"+pos,"") ?: "") } }
         r.addView(btn("SAVE PROVIDER KEY") { prefs.edit().putString("key_"+provider.selectedItemPosition,key.text.toString().trim()).putInt("provider",provider.selectedItemPosition).apply(); toast("Saved on device") })
         r.addView(btn("VERIFY KEY WITH TEST REQUEST") { verifyProvider() })
-        r.addView(txt("Fallback can use another provider only when its key is saved and that provider supports the task. No provider is guaranteed to have free credits.",13f))
+        r.addView(txt("Current mode: "+if(prefs.getBoolean("offline_only",true)) "OFFLINE ONLY — no AI provider requests" else "ONLINE AI ENABLED — provider charges and data transfer may apply",13f))
+        r.addView(txt("The offline coach is currently a local rule-based coach, not a bundled generative language model. Food-photo classification is not yet available offline.",13f))
         r.addView(btn("OPEN OPENAI BILLING") { open("https://platform.openai.com/settings/organization/billing/overview") }); r.addView(btn("OPEN GEMINI API KEYS") { open("https://aistudio.google.com/app/apikey") }); r.addView(btn("OPEN ANTHROPIC CONSOLE") { open("https://console.anthropic.com/") }); r.addView(btn("HOME") { showHome() }); display(r)
     }
     private fun verifyProvider() { val ch=provider.selectedItemPosition; val k=key.text.toString().trim(); if(k.isBlank()) { toast("Enter a key"); return }; prefs.edit().putString("key_"+ch,k).putInt("provider",ch).apply(); val r=page("API verification","Testing the selected provider…"); response=txt("Testing…"); r.addView(response); r.addView(btn("BACK TO PROVIDERS") { showProviders() }); display(r); worker.execute { try { val ans=callProvider(ch,k,"Reply with exactly: API key test successful."); runOnUiThread { response.text="CONNECTED\n"+ans } } catch(e:Exception) { runOnUiThread { response.text="FAILED\n"+(e.message ?: "Unknown error")+"\nCheck key, model access, quota, billing and internet." } } } }
@@ -281,12 +284,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             var result=""
             var lastError:Exception?=null
             val preferred=prefs.getInt("provider",0).coerceIn(0,2)
-            for(candidate in listOf(preferred,(preferred+1)%3,(preferred+2)%3)) {
+            if (!prefs.getBoolean("offline_only", true)) for(candidate in listOf(preferred,(preferred+1)%3,(preferred+2)%3)) {
                 val k=prefs.getString("key_"+candidate,"") ?: ""
                 if(k.isBlank()) continue
                 try { result=callProvider(candidate,k,prompt); break } catch(e:Exception) { lastError=e }
             }
-            if(result.isBlank()) result=local+"\n\nOnline AI unavailable: "+(lastError?.message ?: "No API keys saved.")+"\nOffline analysis used; no paid service required."
+            if(result.isBlank()) result=local+if(prefs.getBoolean("offline_only",true)) "\n\nOffline-only mode is enabled. No network request was made." else "\n\nOnline AI unavailable: "+(lastError?.message ?: "No API keys saved.")+"\nOffline analysis used; no paid service required."
             runOnUiThread { response.text=result; if(voice) speak(result) }
             if(sessionActive) sessionLog.add(timeStamp()+" — Session analysis completed (AI or offline fallback).")
         }
@@ -446,6 +449,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun askAI() {
         val note=try { meal.text.toString().trim() } catch (_:Exception) { "" }
         val prompt="Act as a kind, nonjudgmental general wellness and eating-habit coach. Do not diagnose or prescribe. Avoid shame, extreme diets, calorie obsession, or inferring hunger/emotions from facial appearance. Encourage balanced nourishment and professional help when appropriate. User check-in: "+note.ifBlank { "Give a gentle general wellness check-in." }
+        if (prefs.getBoolean("offline_only", true)) { response.text=offlineCoach(note)+"\n\nOffline-only mode is enabled. No network request was made."; if(voice) speak(response.text.toString()); return }
         response.text="Trying configured providers…"
         worker.execute {
             var result=""
@@ -472,6 +476,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun analyzeFoodPhoto(uri:Uri) {
+        if (prefs.getBoolean("offline_only", true)) { response.text="OFFLINE FOOD PHOTO MODE\n\nThis build does not yet include a bundled, validated food-image classification model. Your photo stays on this device; describe the food in the text field for offline guidance, or enable online AI if you explicitly want remote image analysis."; return }
         val choice=prefs.getInt("provider",0).coerceIn(0,2)
         val configuredKey=prefs.getString("key_"+choice,"") ?: ""
         if(configuredKey.isBlank()) { toast("Save a provider API key in AI Provider Manager first"); return }
@@ -662,8 +667,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         .addOnFailureListener { runOnUiThread { status.text="On-device observation unavailable." } }
                         .addOnCompleteListener { proxy.close() }
                 }
-                cam.unbindAll(); cam.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,p,analysis)
-                status.text="Camera active • on-device observation"
+                val selector=if(useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                cam.unbindAll(); cam.bindToLifecycle(this,selector,p,analysis)
+                status.text="Camera active • "+(if(useFrontCamera) "front camera" else "rear camera")+" • on-device observation"
             } catch(e:Exception) { status.text="Camera unavailable: ${e.message}" }
         },ContextCompat.getMainExecutor(this))
     }
