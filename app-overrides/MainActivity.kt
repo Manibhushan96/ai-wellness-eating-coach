@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var blinkCount = 0
     private var lastMetricLog = 0L
     private var lastMouthMovementAt = 0L
+    private var mouthMovementSignals = 0
     private fun ui() { showHome() }
     private fun page(title: String, subtitle: String = ""): LinearLayout {
         val root = LinearLayout(this).apply { orientation=1; setPadding(18,18,18,24); setBackgroundColor(0xFF10251B.toInt()) }
@@ -133,7 +134,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .setMessage("This permanently clears locally saved meal entries, mood check-ins and session reports from this app. Provider settings and API keys are not changed.")
                 .setNegativeButton("CANCEL", null)
                 .setPositiveButton("DELETE") { _, _ ->
-                    prefs.edit().remove("entries").remove("mood_history").remove("session_reports").remove("hydration_history").apply()
+                    prefs.edit().remove("entries").remove("mood_history").remove("session_reports").remove("hydration_history").remove("eating_habit_history").remove("latest_eating_habit").apply()
                     toast("Local wellness records deleted")
                     showPrivacy()
                 }.show()
@@ -158,6 +159,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         meal=field("Optional: what are you eating/drinking and approximate portion?",true); r.addView(meal)
         r.addView(btn("ANALYZE SESSION — AI + FREE DATA") { analyzeLiveSession() })
         r.addView(btn("MOOD CHECK-IN — BEFORE EATING") { showMoodCheckIn("before eating") })
+        r.addView(btn("EATING HABIT CHECK-IN — PACE & AWARENESS") { showEatingHabitCheckIn() })
         r.addView(btn("MOOD CHECK-IN — AFTER / DURING EATING") { showMoodCheckIn(if (sessionActive) "during eating" else "after eating") })
         r.addView(btn("LOOK UP FOOD IN FREE DATABASE") { lookupFreeFood() })
         r.addView(btn("TOGGLE SPOKEN COACHING") { voice=!voice; toast(if(voice) "Voice enabled" else "Voice disabled"); if(voice) speak("Voice coach enabled. I will offer gentle reminders, not claim to detect eating actions.") })
@@ -193,7 +195,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .show()
     }
 
-    private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); blinkCount=0; previousEyesClosed=false; previousMouthY=null; lastMetricLog=0L; lastMouthMovementAt=0L; sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. On-device signals are estimates only; eating/drinking/chewing are not classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
+    private fun showEatingHabitCheckIn() {
+        val choices = arrayOf(
+            "Comfortable pace — feels right",
+            "I feel rushed / eating quickly",
+            "I am distracted while eating",
+            "I tend to take large bites",
+            "I pause and notice hunger/fullness",
+            "I am unsure / prefer not to say"
+        )
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Eating habits — your check-in")
+            .setMessage("Choose what best describes your experience. This is self-reported, not camera detection.")
+            .setSingleChoiceItems(choices, -1) { dialog, which ->
+                val selected = choices[which]
+                val note = timeStamp() + " — Eating habit: " + selected
+                if (sessionActive) sessionLog.add(note)
+                val old = prefs.getString("eating_habit_history", "") ?: ""
+                prefs.edit().putString("eating_habit_history", (note + "\\n" + old).take(16000)).putString("latest_eating_habit", selected).apply()
+                val advice = when (which) {
+                    1 -> "If it feels helpful, pause briefly between bites. There is no target speed to meet."
+                    2 -> "If you want, reduce distractions for a few minutes and notice the meal at your own pace."
+                    3 -> "Try a comfortable bite size that feels easy to manage. No need to force a change."
+                    4 -> "Keep using the hunger and fullness cues that work for you."
+                    else -> "Thanks for checking in. Your comfort and preferences matter."
+                }
+                response.text = "Saved: $selected\\n$advice"
+                if (voice) speak(advice)
+                toast("Eating habit check-in saved")
+                dialog.dismiss()
+            }.setNegativeButton("CANCEL", null).show()
+    }
+
+    private fun beginSession() { sessionStart=System.currentTimeMillis(); sessionActive=true; sessionLog.clear(); blinkCount=0; previousEyesClosed=false; previousMouthY=null; lastMetricLog=0L; lastMouthMovementAt=0L; mouthMovementSignals=0; sessionLog.add(timeStamp()+" — Session started"); response.text="Session active. On-device signals are estimates only; eating/drinking/chewing are not classified."; if(voice) speak("Your session has started. Take comfortable bites, chew at your own pace, and pause when you want."); showSession() }
     private fun finishSession() {
         sessionActive=false; val end=System.currentTimeMillis(); val seconds=((end-sessionStart)/1000).coerceAtLeast(0)
         val faceRecords=sessionLog.count { it.contains("Face metrics") }
@@ -295,12 +329,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun nextSessionTip():String {
+        val habit = prefs.getString("latest_eating_habit", "") ?: ""
+        val adaptive = when {
+            habit.contains("rushed") -> "You previously reported feeling rushed. If useful, try a comfortable pause between bites. There is no required eating speed."
+            habit.contains("distracted") -> "You previously mentioned distractions. Would a short, screen-free moment help you focus on the meal?"
+            habit.contains("large bites") -> "You previously reported taking large bites. Choose a bite size that feels comfortable and easy to manage."
+            habit.contains("hunger/fullness") -> "You previously said you notice hunger and fullness. Check in with those cues again, without judging yourself."
+            else -> ""
+        }
+        if (adaptive.isNotBlank()) return adaptive
         val tips=listOf(
             "Take your time. Try a comfortable bite, chew as feels natural, and swallow before taking the next bite.",
             "Pause for a moment and notice whether you are still hungry, comfortably satisfied, or would like a drink.",
             "Sit in a comfortable, upright position while eating. If you cough, choke, or have trouble swallowing, stop eating and seek appropriate help.",
             "There is no perfect pace. Put your utensil down for a moment if that feels helpful; avoid forcing yourself to eat more or less.",
-            "Take a gentle breath and check how you feel. I cannot see or verify your bites, chewing, swallowing, food, or emotions from this camera."
+            "Take a gentle breath and check how you feel. The camera cannot verify bites, chewing, swallowing, food, or emotions."
         )
         val idx=((System.currentTimeMillis()/60000L)%tips.size).toInt()
         return tips[idx]
@@ -648,14 +691,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if(landmark!=null) {
             val normalizedY=(landmark.position.y-f.boundingBox.top).toFloat()/f.boundingBox.height().coerceAtLeast(1)
             val previous=previousMouthY
-            if(previous!=null && kotlin.math.abs(normalizedY-previous)>0.012f) lastMouthMovementAt=now
+            if(previous!=null && kotlin.math.abs(normalizedY-previous)>0.012f && now-lastMouthMovementAt>700L) { lastMouthMovementAt=now; mouthMovementSignals++ }
             previousMouthY=normalizedY
             mouthText=if(now-lastMouthMovementAt<1500L) "mouth-area movement signal" else "no clear mouth-area movement signal"
         } else previousMouthY=null
-        status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nVisible expression signal: $smileText (cannot determine mood/feelings)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth: $mouthText (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
+        status.text="Face: detected\nEyes open (L/R): $eyeText • estimated blinks: $blinkCount\nVisible expression signal: $smileText (cannot determine mood/feelings)\nHead angle: yaw ${yaw}°, roll ${roll}°\nMouth-area movement signal count: $mouthMovementSignals (unvalidated proxy, not chewing detection)\nEating/drinking/swallowing: NOT detected by this build."
         if(sessionActive && now-lastMetricLog>15000L) {
             lastMetricLog=now
-            val event="${timeStamp()} — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; $mouthText."
+            val event="${timeStamp()} — Face metrics: eyes L/R=$eyeText; estimated blink count=$blinkCount; smile signal=${smile?.let { (it*100).toInt().toString()+"%" } ?: "unavailable"}; head yaw=${yaw}°, roll=${roll}°; mouth-area movement signal count=$mouthMovementSignals (not chewing detection)."
             sessionLog.add(event)
         }
         if(sessionActive && voice && now-lastSpeech>90000L) {
